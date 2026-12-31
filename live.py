@@ -29,10 +29,10 @@ import numpy as np
 
 from learn import MOST, Experience
 from look import ROOM, decide_seen, roomy
-from levels import PAD, SOLID
+from levels import PAD, PORTAL, SOLID
 from memory import CELL, HIGH, Map
-from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, USED, VY, Y, doom, glide, index,
-                 plan, start_state, steer, step, sturdiness, trace)
+from sim import (BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, USED, VY, Y, doom, glide, index,
+                 chase, plan, retrace, start_state, steer, step, sturdiness, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
 WIDE = LENGTH // CELL + 200
@@ -157,6 +157,9 @@ class Body:
         self.states = []                # x, height, vertical speed, mode, upside down, standing
         self.whole = []                 # x and everything the simulator knows about the player there
         self.last = None                # the last pad, ring or portal that it used
+        self.gate = None                # the last portal
+        self.asked = 0                  # step when it last checked if it moves the way it thinks
+        self.since = 0                  # step since when it moves this way
 
     def flown(self, end, before):
         """The path it really took, as something to follow next time. before = the path it followed."""
@@ -225,18 +228,64 @@ class Body:
         long = [v[1] for v in self.seen if v[0] > self.k - 40]          # nothing on the map, but it stays there
         return int(self.k - self.seen[0][0] >= 24 and len(long) >= 4 and np.ptp(long) < 3)
 
+    def mistaken(self, press, boxes, lo, hi, exp):
+        """Finds out from its flight that it went through a portal without noticing."""
+        s, k = self.s, self.k
+        ks, _, ys = np.array([v for v in self.guess if v[0] > max(k - 75, self.since)] or [(0, 0, 0)], float).T
+        if len(ks) < 5 or ks[-1] - ks[0] < 45 or np.ptp(ys) < 20:
+            return False
+        self.asked = k
+        planned = np.array([press[max(q - SPREAD, 0) // FRAME] for q in range(int(ks[0]), k)], np.int64)
+        ship, best = s[MODE] == SHIP, (1.8, None)
+        now = chase(ks, ys, s[FLIP]) if ship else retrace(ks, ys, s[MODE], s[FLIP], planned, boxes, lo, hi)[0]
+        if now < 4:
+            return False
+        # a ship is steered, so what the button did is only known when it thought to be something else
+        for keys in ((0 * planned, 0 * planned + 1) if ship else (planned,)):
+            for mode in (CUBE, SHIP, BALL):
+                for flip in (0.0, 1.0):
+                    if (mode, flip) == (s[MODE], s[FLIP]) or ship and mode == SHIP:
+                        continue
+                    off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi)
+                    off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode == BALL)       # the usual things first
+                    if off < best[0] and (end[MODE], end[FLIP]) == (mode, flip):
+                        best = off, end
+        if best[1] is None or now < 3 * best[0]:
+            return False
+        end, x, y = best[1], ks[0] * SPEED / HZ, ys[0]
+        if end[FLIP] != s[FLIP]:
+            exp.changed(x, y, 11 if end[FLIP] else 10, self.gate)
+        if end[MODE] != s[MODE]:
+            exp.changed(x, y, int(end[MODE]), self.gate)
+            if end[MODE] != CUBE:
+                tall = 300.0 if end[MODE] == SHIP else 240.0
+                end[FLOOR] = max(0.0, np.floor((y - tall / 2) / 30) * 30)
+                end[CEIL] = end[FLOOR] + tall
+        else:
+            end[FLOOR], end[CEIL] = s[FLOOR], s[CEIL]
+        end[USED] = s[USED]
+        s[:] = end
+        self.odd, self.since = 0, k - 75
+        return True
+
     def watch(self, k, y, press, boxes, lo, hi, exp):
         """Moves on to step k, where the player was seen at height y."""
         self.renumber(boxes)
+        s = self.s
+        way = s[MODE], s[FLIP]
         self.forward(k, press, boxes, lo, hi)
         self.k = k
-        s = self.s
+        if way != (s[MODE], s[FLIP]):
+            self.since = k
         if s[USED] >= 0:
             self.last = boxes[int(s[USED])].copy()
+            self.gate = self.last if self.last[0] == PORTAL else self.gate
         self.path.append((self.x, y))
         self.seen = (self.seen + [(k, y)])[-14:]
         miss = y - s[Y]
         self.guess = (self.guess + [(k, s[Y], y)])[-30:]
+        if (s[MODE] == SHIP or self.odd > 1) and k - self.asked > 8 and self.mistaken(press, boxes, lo, hi, exp):
+            return miss
         if s[MODE] == SHIP:
             s[Y] += 0.5 * miss
             s[VY] += 0.12 * miss
@@ -448,6 +497,7 @@ def planner(name, seed, log, memory, crashes, found):
         exp.deaths, exp.pads, exp.safe = [tuple(d) for d in old["deaths"]], old["pads"].tolist(), old["safe"]
         exp.maybe = [tuple(q) for q in old["maybe"]] if "maybe" in old else []
         exp.floors = [tuple(q) for q in old["floors"]] if "floors" in old else []
+        exp.portals = old["portals"].tolist() if "portals" in old else []
         far, best = float(old["far"]), old["press"].copy()
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
@@ -653,7 +703,7 @@ def planner(name, seed, log, memory, crashes, found):
     known = level.part(0, far + 500)
     if memory:
         np.savez_compressed(memory, sum=known.sum, seen=known.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
-                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
+                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), portals=np.array(exp.portals).reshape(-1, 7), safe=exp.safe, far=far, press=best, want=flown,
                             whole=np.array([np.r_[v[0], v[1]] for v in whole]))
     np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=known.boxes(),
              sure=known.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), made=np.array(made), allow_pickle=True)

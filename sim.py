@@ -379,6 +379,51 @@ def glide(y, v, flip, buttons):
 
 
 @njit(cache=True)
+def retrace(ks, ys, mode, flip, keys, boxes, lo, hi):
+    """How far heights ys, seen at steps ks, are from the best flight of a player that moves this way.
+
+    keys = the button for every step after ks[0]. Returns the average error and the state at the end.
+    """
+    best, speed, end = 1e9, 0.0, np.zeros(NS)
+    for wide, many in ((1.6, 10), (0.4, 4)):
+        middle = speed
+        for i in range(-many, many + 1):
+            s = np.zeros(NS)
+            s[Y], s[VY], s[MODE], s[FLIP] = ys[0], middle + i * wide, mode, flip
+            s[CEIL], s[USED], s[SINCE], s[HELD] = 1e9, -1, 99, keys[0]
+            off, j = 0.0, 1
+            for k in range(int(ks[0]), int(ks[-1])):
+                if step(s, (k + 1) * SPEED / HZ, int(keys[k - int(ks[0])]), boxes, lo, hi) <= 0:
+                    off = 1e9
+                    break
+                while j < len(ks) and ks[j] <= k + 1:
+                    off += (s[Y] - ys[j]) ** 2
+                    j += 1
+            off = np.sqrt(off / max(len(ks) - 1, 1))
+            if off < best:
+                best, speed, end = off, middle + i * wide, s
+    return best, end
+
+
+@njit(cache=True)
+def chase(ks, ys, flip):
+    """How far a ship stays from heights ys, seen at steps ks, when it follows them as well as it can."""
+    best = 1e9
+    for first in range(-6, 9, 2):
+        y, v, off, j = ys[0], float(first), 0.0, 1
+        for k in range(int(ks[0]), int(ks[-1])):
+            while ks[j] <= k:
+                j += 1
+            want = (ys[j] - ys[j - 1]) / (ks[j] - ks[j - 1])
+            to = ys[j - 1] + want * (k - ks[j - 1])
+            y, v = glide(y, v, flip, np.array([steer(y, v, to, want / K, flip)]))
+            if ks[j] == k + 1:
+                off += (y - ys[j]) ** 2
+        best = min(best, np.sqrt(off / (len(ks) - 1)))
+    return best
+
+
+@njit(cache=True)
 def doom(start, k, n, press, want, boxes, lo, hi):
     """Where the player crashes if it goes on with these buttons for n more steps from step k, or 0.
 

@@ -44,6 +44,10 @@ def truth(boxes, x, floor):
                 l, r, d, u = l - 3, r + 3, d - 2, u + 2
             elif kind == 3:
                 l, r, d, u = l - 2, r + 2, d - 4, u + 4
+            elif kind == 2:                         # two portals in one place: mark half of it for each
+                other = near[(near[:, 0] == 2) & ((near[:, 5] >= 10) != (b[5] >= 10))]
+                if ((abs(other[:, 1] - l) < 20) & (abs(other[:, 2] - d) < 25)).any():
+                    l, d, r, u = (l, d, r, (d + u) / 2) if b[5] >= 10 else (l, (d + u) / 2, r, u)
             out[np.ix_((uy > d) & (uy < u), (ux > l) & (ux < r))] = LABEL[kind, int(b[5])]
     out[uy < 0] = 1                                 # below the floor
     return out

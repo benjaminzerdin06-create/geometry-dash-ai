@@ -11,7 +11,7 @@ import time
 
 import numpy as np
 
-from levels import HAZARD, PAD, SOLID, Level
+from levels import HAZARD, PAD, PORTAL, SOLID, Level
 from look import AHEAD, EVERY, decide_seen
 from memory import settle
 from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, plan, start_state, step
@@ -36,6 +36,8 @@ class Experience:
         self.most = MOST[0]                 # less when there would be no way through
         self.pads = []                      # jump pads it noticed because it was thrown up
         self.floors = []                    # left, right, top of blocks it noticed because it stood on them
+        self.portals = []                   # portals it noticed because it moved differently
+        self.turns = []                     # x, y, action, attempt of every time that this happened
         self.stood = []                     # x, y in this attempt where it stood on nothing
 
     def doubt(self, boxes, x, share):
@@ -49,8 +51,10 @@ class Experience:
         floors = [[SOLID, l, top - 14, r, top, 0, top - 7] for l, r, top in
                   self.floors + [(x // 30 * 30, x // 30 * 30 + 30, y - 15) for x, y in self.stood]
                   if not ((abs(there[:, 4] - top) < 6) & (there[:, 1] < r - 5) & (there[:, 3] > l + 5)).any()]
-        if floors:
-            out = np.vstack([out, floors])
+        gates = [p for p in self.portals if not ((out[:, 0] == PORTAL) & (out[:, 5] == p[5]) & (abs(out[:, 1] - p[1]) < 60)
+                                                 & (abs(out[:, 2] - p[2]) < 60)).any()]
+        if floors or gates:
+            out = np.vstack([out, *floors, *gates])
             out = out[np.argsort(out[:, 1], kind="stable")]
         if len(self.safe):
             sx, sy = self.safe.T
@@ -166,6 +170,21 @@ class Experience:
                 tiles = [q for q in tiles if ((b[:, 1] < q * 30 + 15) & (b[:, 3] > q * 30 + 15)).any()] or tiles
             left = tiles[0] * 30 + 2.5
         self.pads.append([PAD, *settle(left, edge - 2, left + 25, edge + 2), kind, edge])
+
+    def changed(self, x, y, action, last=None):
+        """It moves differently since about x, y: it went through a portal that it did not see.
+
+        last = the last portal it knows about. Often there are two in the same place.
+        """
+        self.turns.append((x, y, action, len(self.deaths)))
+        if last is not None and -40 < x - last[1] < 300 and (last[5] >= 10) != (action >= 10):
+            gate = [PORTAL, *last[1:5], action, last[6]]
+        elif any(abs(t[0] - x) < 60 and abs(t[1] - y) < 60 and t[2] == action and t[3] != len(self.deaths) for t in self.turns):
+            gate = [PORTAL, x - 17, y - 43, x + 17, y + 43, action, y]      # it happened here before
+        else:
+            return
+        if not any(p[5] == action and abs(p[1] - gate[1]) < 60 for p in self.portals):
+            self.portals.append([float(v) for v in gate])
 
     def add(self, path, crashed):
         """path: x, y of every step of an attempt."""
