@@ -26,4 +26,4 @@ py -3.12 -m venv .venv
 
 | Level | Best |
 | --- | --- |
-| Stereo Madness | 51% |
+| Stereo Madness | **beaten** |

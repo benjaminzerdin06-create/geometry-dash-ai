@@ -13,11 +13,12 @@ import threading
 import time
 from pathlib import Path
 
+import cv2
 import mss
 import numpy as np
 import win32gui
 
-from levels import HAZARD, Level
+from levels import HAZARD, SOLID, Level
 from sim import FRAME, HZ, SHIP, SPEED, plan, steer, trace
 
 u32 = ctypes.windll.user32
@@ -52,8 +53,8 @@ class Eyes(threading.Thread):
             while self.on:
                 t = time.perf_counter()
                 f = np.frombuffer(m.grab(self.area).bgra, np.uint8).reshape(H, W, 4)
-                self.now = (t, self.player(f), self.spike(f))
                 self.frame = f
+                self.now = (t, self.player(f), self.spike(f))
                 self.count += 1
 
     @staticmethod
@@ -81,6 +82,67 @@ class Eyes(threading.Thread):
             return None
         cols = cols[cols < cols[0] + 60]
         return 560 + (cols[0] + cols[-1]) / 2
+
+
+class Place(threading.Thread):
+    """Keeps the position estimate honest by matching block edges on screen to the map."""
+
+    LEFT, RIGHT, REACH = 560, 1100, 16   # columns used; largest correction in pixels
+
+    def __init__(self, eyes, lv):
+        super().__init__(daemon=True)
+        self.eyes, self.on = eyes, True
+        self.zero = None                 # time when the player was at x = 0; None = not playing
+        self.log = []
+        solid = lv.boxes[lv.boxes[:, 0] == SOLID]
+        lefts = {(round(b[1]), round(b[2])) for b in solid}
+        rights = {(round(b[3]), round(b[2])) for b in solid}
+        sides = {}
+        for x, _ in lefts ^ rights:      # sides shared by two blocks are not visible edges
+            sides[x] = sides.get(x, 0) + 1
+        self.sides = np.array(sorted(sides.items()), np.float64).reshape(-1, 2)
+
+    def offset(self, frame, x):
+        """How many units the real position is ahead of x, or None if unclear."""
+        a, b = self.LEFT, self.RIGHT
+        grey = cv2.cvtColor(frame[40:510, a - 30:b + 30], cv2.COLOR_BGRA2GRAY)
+        edge = np.minimum(np.abs(cv2.Sobel(grey, cv2.CV_32F, 1, 0)), 400).sum(0)
+        edge = edge - np.median(edge)
+        cols = PLAYER + (self.sides[:, 0] - x) * PX - (a - 30)
+        use = (cols > self.REACH + 2) & (cols < b - a + 60 - self.REACH - 2)
+        if not use.any():
+            return None
+        cols, weight = cols[use], np.minimum(self.sides[use, 1], 4)
+        tries = np.arange(-self.REACH, self.REACH + 1)
+        score = np.array([(edge[np.round(cols - d).astype(int)] * weight).sum() for d in tries])
+        top = int(score.argmax())
+        rest = score[np.abs(tries - tries[top]) > 4]
+        if score[top] < 2000 or score[top] < 1.35 * rest.max() or abs(tries[top]) > self.REACH - 2:
+            return None
+        return tries[top] / PX
+
+    def run(self):
+        recent = []
+        while self.on:
+            time.sleep(0.05)
+            zero, frame, t = self.zero, self.eyes.frame, self.eyes.now[0]
+            if zero is None:
+                recent = []
+            if zero is None or frame is None or (t - zero) * SPEED < 700:
+                continue
+            x = (t - zero) * SPEED
+            d = self.offset(frame, x)
+            if d is None or self.zero != zero:
+                continue
+            # the drift is slow, so trust the middle of the last few readings
+            recent = (recent + [x + d - (t - zero) * SPEED])[-7:]
+            if len(recent) == 7:
+                d = float(np.median(recent))
+                if np.abs(np.array(recent) - d).mean() < 2.5:
+                    move = max(min(0.3 * d, 1.0), -1.0)
+                    self.zero = zero - move / SPEED
+                    recent = [r - move for r in recent]
+                    self.log.append((round(x), round(d, 1)))
 
 
 class Keys:
@@ -127,17 +189,19 @@ def sync(eyes, first, limit=6.0):
     return None
 
 
-def attempt(eyes, keys, lv, presses, want, first, delay, shots=()):
+def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
     got = sync(eyes, first)
     if got is None:
         return None
     zero, spread = got
+    place.zero, place.log = zero, []
     path, last, missing = [], None, 0
     shots = list(shots)
     frame_time = FRAME / HZ
     ship_since, height, speed, down = None, 0.0, 0.0, False
     while True:
         check()
+        zero = place.zero
         now = time.perf_counter()
         i = int((now - zero + delay) / frame_time)
         t, row, _ = eyes.now
@@ -177,9 +241,10 @@ def attempt(eyes, keys, lv, presses, want, first, delay, shots=()):
             break
         time.sleep(0.0005)
     keys.set(False)
+    place.zero = None
     x = path[-missing - 1][0] if missing and len(path) > missing else path[-1][0]
     return {"x": x, "percent": round(100 * x / lv.end, 1), "spread_ms": round(spread * 1000, 2),
-            "path": path}
+            "path": path, "place": place.log}
 
 
 def timing(path, want, block=500):
@@ -235,10 +300,12 @@ def main():
     want = trace(lv.boxes, lv.end, presses)
     eyes, keys, runs = Eyes(left, top), Keys(), []
     eyes.start()
+    place = Place(eyes, lv)
+    place.start()
     begin = time.perf_counter()
     try:
         while len(runs) < a.attempts and time.perf_counter() - begin < a.seconds:
-            r = attempt(eyes, keys, lv, presses, want, first, a.delay / 1000,
+            r = attempt(eyes, place, keys, lv, presses, want, first, a.delay / 1000,
                         range(*map(int, a.shots.split(":"))) if a.shots else ())
             if r is None:
                 print("could not see the start of an attempt")
@@ -246,14 +313,15 @@ def main():
             runs.append(r)
             print(f"attempt {len(runs)}: reached {r['percent']}% (x={r['x']:.0f}), "
                   f"start timing spread {r['spread_ms']} ms", flush=True)
+            seen = np.array(r["place"]).reshape(-1, 2)
+            print(f"   {len(seen)} position checks, last corrections (units):", seen[-10:, 1].tolist())
             print("   ahead of plan / mismatch:", timing(r["path"], want), flush=True)
     except Stop as e:
         print("stopped:", e)
     finally:
         keys.set(False)
-        eyes.on = False
+        eyes.on = place.on = False
     if PICTURES:
-        import cv2
         out = Path(__file__).parent / "frames"
         out.mkdir(exist_ok=True)
         for x, f in PICTURES:
