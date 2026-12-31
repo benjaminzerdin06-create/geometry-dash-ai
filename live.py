@@ -29,7 +29,7 @@ import numpy as np
 from learn import Experience
 from look import ROOM, decide_seen, roomy
 from memory import CELL, HIGH, Map
-from sim import (CUBE, FLIP, FLOOR, FRAME, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, index,
+from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, index,
                  plan, start_state, steer, step, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
@@ -130,7 +130,9 @@ class Body:
     def __init__(self):
         self.s, self.k = start_state(), 0
         self.seen, self.odd, self.path = [], 0, []
+        self.guess = []                 # step, height by physics alone, height seen
         self.states = []                # x, height, vertical speed, mode, upside down, standing
+        self.whole = []                 # x and everything the simulator knows about the player there
 
     def flown(self, end):
         """The path it really took, as something to follow next time."""
@@ -156,6 +158,29 @@ class Body:
                 s[Y] += s[VY] * K
         return s
 
+    def thrown(self, up):
+        """Where a jump pad threw it up: the place from which the arc fits what was seen.
+
+        Returns x, height, speed of the throw and if it fell onto the pad, or None if no throw
+        explains it. Pads lie on blocks, so a throw from a block's height is more likely.
+        """
+        ks, by, ys = np.array(self.guess).T
+        best = (6.0, None)                      # the arc may be this far off on average
+        for k in range(int(ks[-1]) - 45, int(ks[-1]) - 6):
+            if k < ks[0]:
+                continue
+            y0, m = np.interp(k, ks, by), np.maximum(ks - k, 0)
+            falls = up * (np.interp(k - 4, ks, by) - y0) > 3
+            foot = up * y0 - (19 if falls else 15)
+            grid = min(abs(foot - 30 * round(foot / 30)), 10)
+            for v in (16.0, 10.4):
+                arc = y0 + up * (v * K * m - GRAVITY * K * K * m * (m + 1) / 2)
+                off = np.where(m > 0, arc, by) - ys
+                off = float(np.sqrt((off[ks > ks[-1] - 60] ** 2).mean())) + 0.2 * grid
+                if off < best[0]:
+                    best = (off, (k * SPEED / HZ, y0, v, falls))
+        return best[1]
+
     def watch(self, k, y, press, boxes, lo, hi, exp):
         """Moves on to step k, where the player was seen at height y."""
         self.forward(k, press, boxes, lo, hi)
@@ -164,6 +189,7 @@ class Body:
         self.path.append((self.x, y))
         self.seen = (self.seen + [(k, y)])[-6:]
         miss = y - s[Y]
+        self.guess = (self.guess + [(k, s[Y], y)])[-30:]
         if s[MODE] == SHIP:
             s[Y] += 0.5 * miss
             s[VY] += 0.12 * miss
@@ -180,8 +206,10 @@ class Body:
             up = -1 if s[FLIP] else 1
             pressed = any(press[max(q - SPREAD, 0) // FRAME] for q in range(k - 40, k))
             speed = slope / K
-            if speed * up > 9 and not pressed and s[VY] * up < 5:
-                exp.bounce(ks[0] * SPEED / HZ, ys[0], min(speed * up + 3, 16.0), s[FLIP])
+            if speed * up > 5 and not pressed and s[VY] * up < 5:
+                at = self.thrown(up)
+                if at:
+                    exp.bounce(*at[:3], s[FLIP], at[3], boxes)
             s[Y], s[VY] = y, speed
             s[GROUND] = 1 if np.ptp(ys) < 2.5 else 0
             if s[GROUND]:
@@ -207,6 +235,22 @@ def careful(boxes, sure, end):
             used, presses, x = sure, other, x2
     way = trace(used, x + 60, presses)
     return presses, way, min(x, way[-1, 0]) if len(way) else 0.0
+
+
+def turn_back(whole, boxes, far, more):
+    """How far before a crash it has to start doing something else.
+
+    Tries places further and further back on the way it came, until there is a way past the crash.
+    more = how many places further back than that. Returns None if it finds no way.
+    """
+    xs = np.array([v[0] for v in whole])
+    for back in range(300, 2000, 150):
+        i = int(np.searchsorted(xs, far - back + 70))       # the first new button comes a little later
+        if i >= len(xs) or far - back < 0:
+            return None
+        if plan(boxes, far + 100, whole[i][1], xs[i], keep=160)[2]:
+            return back + 150 * more
+    return None
 
 
 def dreamer(name, jobs):
@@ -252,7 +296,7 @@ def planner(name, seed, log, memory, jobs):
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
     n[READY2] = 1
-    body, ways, route, used, weak = None, None, 0.0, 0, False
+    body, ways, route, used, weak, whole, back = None, None, 0.0, 0, False, [], None
     before = exp
     if far:
         known = level.part(0, far + 330)
@@ -268,7 +312,7 @@ def planner(name, seed, log, memory, jobs):
                     exp.add(path, True)         # only real sightings: a line between them could cut a corner
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
                     if x > far + 20:
-                        far, stuck, redo, best, flown = x, 0, 0.0, sh.press.copy(), body.flown(x - 20)
+                        far, stuck, redo, best, flown, whole = x, 0, 0.0, sh.press.copy(), body.flown(x - 20), body.whole
                     else:
                         stuck += 1
                         redo = max(redo, far - x + 300) if x < start else redo
@@ -278,9 +322,12 @@ def planner(name, seed, log, memory, jobs):
                 sh.press[:], sh.want[:] = best, flown
                 body, used, ways = None, -1, None
                 known = level.part(0, far + 330)
-                jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
+                known = exp.fix(known.boxes()), exp.fix(known.boxes(True))
+                jobs.put((*known, far + 230))
+                back = turn_back(whole, known[0], far, stuck // 2 % 6) if whole else None
             # repeating what worked is the most reliable; when that stays stuck, try a whole new route
-            if (weak or stuck % 3 == 2) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries:
+            if (weak or stuck % 3 == 2) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries \
+                    and n[D_END] > far - 50:
                 used, route = n[D_NEW], n[D_END]        # a new careful route is ready
                 sh.press[:], ways = sh.dream, sh.dwant.copy()
             if n[ATTEMPT] == tries or not n[ALIVE]:
@@ -288,7 +335,7 @@ def planner(name, seed, log, memory, jobs):
                 continue
             tries, body, last = n[ATTEMPT], Body(), 0
             misses, ms, plans, late = [], [], 0, 0
-            start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
+            start = max(0.0, far - max(back or 300 * (1 + stuck // 2 % 6), redo))
             lost, left, same, rejoined = 0, None, 0, 0
             lead, trail = sh.press.copy(), flown        # the buttons to repeat, and their path
             if ways is not None:                        # follow the careful route, then plan while playing
@@ -307,7 +354,7 @@ def planner(name, seed, log, memory, jobs):
             continue
         x = k * SPEED / HZ
         sight, keep, wide = n[S_SIGHT], 160, 460
-        if body.s[MODE] == SHIP and x + SIGHT < far:        # a ship turns slowly, so it uses what it remembers
+        if x + SIGHT < far:                 # it has been here before: look further ahead, from memory
             sight, keep, wide = max(sight, min(far + 200, x + KNOWN + 40)), 80, KNOWN + 160
         window = level.part(max(x - 120, 0), x + wide)
         both = []
@@ -330,6 +377,7 @@ def planner(name, seed, log, memory, jobs):
         miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
         misses.append(abs(miss))
         body.states.append((x, s[Y], s[VY], s[MODE], s[FLIP]))
+        body.whole.append((x, s.copy()))
         if s[MODE] != SHIP and s[GROUND] and 1 < abs(miss) < 14:
             n[FIX] = -0.3 * miss * PX
         w = sh.want[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
@@ -449,31 +497,39 @@ class Scroll:
 
 
 def main():
-    from play import Eyes, H, Keys, Stop, TITLE, W, check
+    from play import Eyes, H, Keys, Stop, TITLE, W, check as watch
     import win32gui
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     a.add_argument("--eyes", default="eyes_gpu.pt")
     a.add_argument("--attempts", type=int, default=20)
     a.add_argument("--seconds", type=float, default=60)
     a.add_argument("--log", default="live_log.txt")
+    a.add_argument("--pretend", type=int, default=0, help="play this level in pretend.py instead of the real game")
+    a.add_argument("--seed", type=int, default=0, help="for --pretend: other colours and other luck")
     a.add_argument("--keep", default="", help="file that keeps what it learned about this level between sessions")
     a = a.parse_args()
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     ctypes.windll.winmm.timeBeginPeriod(1)
     sys.setswitchinterval(0.0005)
     cv2.setNumThreads(1)
-    win = win32gui.FindWindow(None, TITLE)
-    if not win or win32gui.GetClientRect(win)[2:] != (W, H):
+    win = None if a.pretend else win32gui.FindWindow(None, TITLE)
+    if not a.pretend and (not win or win32gui.GetClientRect(win)[2:] != (W, H)):
         sys.exit("the game must be open in a 1280x720 window")
 
+    check = watch                           # stops the bot when the window is left or F8 is pressed
     sh = Shared()
     n, jobs = sh.n, mp.Queue()
     helpers = [mp.Process(target=seer, args=(sh.name, a.eyes), daemon=True),
-               mp.Process(target=planner, args=(sh.name, int(time.time()) % 9999, a.log, a.keep, jobs), daemon=True),
+               mp.Process(target=planner, args=(sh.name, a.seed if a.pretend else int(time.time()) % 9999, a.log, a.keep, jobs), daemon=True),
                mp.Process(target=dreamer, args=(sh.name, jobs), daemon=True)]
     for p in helpers:
         p.start()
-    eyes, keys = Eyes(*win32gui.ClientToScreen(win, (0, 0))), Keys()
+    if a.pretend:
+        import pretend
+        eyes = pretend.Eyes(a.pretend, a.seed, a.log.replace(".txt", "_truth.npy"))
+        keys, check = pretend.Keys(eyes), lambda: None
+    else:
+        eyes, keys = Eyes(*win32gui.ClientToScreen(win, (0, 0))), Keys()
     eyes.start()
     done, begin, tries = [], time.perf_counter(), 0
     trail, ends = [], []
@@ -564,6 +620,7 @@ def main():
     finally:
         keys.set(False)
         eyes.on = False
+        eyes.join(12)
         n[ALIVE], n[QUIT] = 0, 1
         for p in helpers:
             p.join(20)

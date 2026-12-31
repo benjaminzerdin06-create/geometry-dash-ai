@@ -123,8 +123,11 @@ class Experience:
                 return False
         return True
 
-    def bounce(self, x, y, speed, flipped):
-        """Thrown up without pressing: there must be a jump pad here."""
+    def bounce(self, x, y, speed, flipped, falls=False, boxes=None):
+        """Thrown up at x, y without pressing: there must be a jump pad here.
+
+        falls = it came down onto the pad; boxes = the map, to see what the pad could lie on.
+        """
         kind = min(((16.0, 0), (10.4, 1)), key=lambda q: abs(q[0] - speed))[1]
         if x < 100 or any(abs(p[1] - x) < 40 and abs(p[6] - y) < 30 for p in self.pads):
             return
@@ -133,9 +136,18 @@ class Experience:
         self.maybe.append((x, y, len(self.deaths)))
         if not any(q[2] != len(self.deaths) for q in before):
             return
-        edge = y + 13 if flipped else y - 13
-        # the player's front touches a pad half a block before the player's middle gets there
-        self.pads.append([PAD, *settle(x + 11, edge - 2, x + 36, edge + 2), kind, edge])
+        edge = y + 15 if flipped else y - 15
+        # the player's front touches a pad half a block before the player's middle gets there, but
+        # when it falls onto one, the pad is somewhere below it, on a tile with something to lie on
+        left = x + 14.5
+        if falls:
+            tiles = sorted({x // 30, (x - 14) // 30, (x + 14) // 30}, key=lambda q: abs(q * 30 + 15 - x))
+            if boxes is not None and edge > 8:
+                b = boxes[boxes[:, 0] == SOLID]
+                b = b[abs((b[:, 2] if flipped else b[:, 4]) - edge) < 9]
+                tiles = [q for q in tiles if ((b[:, 1] < q * 30 + 15) & (b[:, 3] > q * 30 + 15)).any()] or tiles
+            left = tiles[0] * 30 + 2.5
+        self.pads.append([PAD, *settle(left, edge - 2, left + 25, edge + 2), kind, edge])
 
     def add(self, path, crashed):
         """path: x, y of every step of an attempt."""
