@@ -29,19 +29,20 @@ import numpy as np
 from learn import MOST, Experience
 from look import ROOM, decide_seen, roomy
 from memory import CELL, HIGH, Map
-from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, index,
+from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, doom, index,
                  plan, start_state, steer, step, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
 WIDE = LENGTH // CELL + 200
 FRAMES = int(LENGTH / SPEED * HZ / FRAME) + 400
 PX = 2.25
-LATE = 7                        # frames between a decision and its first new button
+LATE, LATEST = 7, 12            # frames between a decision and its first new button, at least and at most
 CALM = 14                       # the same where the level is known already: time to compare more routes
 LAG = 3                         # steps the game needs to react to the button
 SIGHT = 318                     # units ahead that a picture shows clearly
 KNOWN = 600                     # units ahead that it plans where the level is known already
 MANY = 400                      # routes that it compares there
+LOOK = 350                      # units that it looks ahead for a crash while repeating what worked
 SLIP = 0.04                     # units that the position is corrected at most, every 22 units
 START = -0.5                    # units travelled when a new attempt first shows on the screen
 
@@ -316,6 +317,7 @@ def planner(name, seed, log, memory, jobs):
     tries, far, stuck, redo, best, out = -1, 0.0, 0, 0.0, sh.press.copy(), open(log, "w")
     flown = sh.want.copy()              # the path that belongs to the best buttons
     decide_seen(np.array([[0, 90.0, 0, 120, 30, 0, 15]]), np.array([[0, 90.0, 0, 120, 30, 0, 15]]), 0.0, start_state(), 320, 50)
+    doom(start_state(), 0, 4, sh.press, sh.want, np.zeros((1, 7)), *index(np.zeros((1, 7)), 90.0))
     paths, whole = [], []
     if memory and Path(memory).exists():                # go on where the last session stopped
         old = np.load(memory)
@@ -350,7 +352,7 @@ def planner(name, seed, log, memory, jobs):
                         stuck += 1
                         redo = max(redo, far - x + 300) if x < start else redo
                     print(f"died at {x:.0f}, height {path[-1, 1]:.0f}; furthest {far:.0f}, tries there {stuck}; "
-                          f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times; "
+                          f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times, warned {saved} times; "
                           f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
                           + ("; late ones: picture {:.0f} ms old, map {:.0f} ms, plan {:.0f} ms".format(*np.median(slow, 0)[1:]) if slow else ""), file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
@@ -373,8 +375,9 @@ def planner(name, seed, log, memory, jobs):
                 continue
             tries, body, last = n[ATTEMPT], Body(), 0
             misses, ms, plans, late, slow, hurry = [], [], 0, 0, [], False
+            needs = []                                  # frames that the last quick plans took
             start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
-            lost, left, same, rejoined = 0, None, 0, 0
+            lost, left, same, rejoined, bad, saved = 0, None, 0, 0, 0, 0
             lead, trail = sh.press.copy(), flown        # the buttons to repeat, and their path
             if back and ways is None and stuck % 3 < 2 and (not redo or stuck % 2 == 0):    # it knows a way past the crash
                 first, new, way = back
@@ -398,7 +401,8 @@ def planner(name, seed, log, memory, jobs):
         if k <= body.k or np.isnan(row):
             continue
         x = k * SPEED / HZ
-        sight, keep, wide, wait = n[S_SIGHT], 160, 460, LATE
+        quick = min(max(int(np.ceil(np.quantile(needs, 0.8))) + 2, LATE), LATEST) if needs else LATE
+        sight, keep, wide, wait = n[S_SIGHT], 160, 460, quick
         if x + SIGHT < far:                 # it has been here before: look further ahead, from memory
             sight, keep, wide, wait = max(sight, min(far + 200, x + KNOWN + 40)), MANY, KNOWN + 260, CALM
         window = level.part(max(x - 120, 0), x + wide)
@@ -432,7 +436,16 @@ def planner(name, seed, log, memory, jobs):
             if lost >= 4:                               # off that path: improvise from here
                 start, left = 0.0, (round(x), round(y), round(float(w[0])))
                 same = 0
-            continue
+                continue
+            # it never comes back to exactly the same place, so look if the same buttons still work
+            crash = doom(s, k, int(LOOK / SPEED * HZ), sh.press, sh.want, boxes, lo, hi) if x + SIGHT < far else 0.0
+            bad = bad + 1 if crash else 0
+            if bad < 3:
+                continue
+            if crash - x < 130:                         # hurry
+                keep, wait = 160, quick
+        else:
+            crash = 0.0
         # back on the path that worked, standing in the same place: go on repeating
         f = trail[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
         if left and f[4] and x < begin - 100 and f[2] == s[MODE] == SHIP:
@@ -465,10 +478,16 @@ def planner(name, seed, log, memory, jobs):
         presses = decide_seen(boxes, lambda: known_boxes(True), x1, ahead, view, keep, old)
         if not len(presses):
             presses = np.array([int(tries) // 2 % 2] * 8, np.int8)
+        if keep < MANY:
+            needs = needs[-19:] + [(time.perf_counter() - n[ZERO]) * HZ / FRAME - k // FRAME]
         if (time.perf_counter() - n[ZERO]) * HZ > (first - 1) * FRAME:      # too slow this time
             late, hurry = late + 1, True
             slow.append((x, (begun - t) * 1000, (mapped - begun) * 1000, (time.perf_counter() - mapped) * 1000))
             continue
+        if crash:                       # is the new plan any better?
+            if (first + len(presses)) * FRAME * SPEED / HZ < crash + 30:
+                continue
+            start, left, same, bad, saved = 0.0, (round(x), round(y), round(float(w[0]))), 0, 0, saved + 1
         sh.want[first:first + len(presses)] = path_of(ahead, first, presses, old[0], boxes, lo, hi)
         sh.press[first:first + len(presses)] = presses
         sh.press[first + len(presses):first + len(presses) + 60] = 0
@@ -579,7 +598,7 @@ def main():
             check()
             time.sleep(0.05)
         begin = time.perf_counter()
-        still, last, before, moving, start = 0, 0.0, None, 0.0, None
+        still, last, before, moving, start = 0, 0.0, [], 0.0, None
         height = speed = down = 0.0
         quiet, met = time.perf_counter(), 0
         dead = True                             # first wait for a fresh start
@@ -596,8 +615,10 @@ def main():
                 continue
             frame = eyes.frame
             small = frame[::12, ::12, :3].astype(np.int16)
-            moved = 1.0 if before is None else (abs(small - before).max(2) > 8).mean()
-            before = small
+            # compared with a picture 30 ms ago: between two neighbours an empty place hardly changes
+            before = [v for v in before if t - v[0] < 0.2] + [(t, small)]
+            than = [v[1] for v in before if t - v[0] >= 0.03]
+            moved = (abs(small - than[-1]).max(2) > 8).mean() if than else 1.0
             stopped = None if dead else scroll.see(t, frame[::4, ::4, :3].copy())
             if moved < 0.02:
                 froze = froze or t

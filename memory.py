@@ -7,6 +7,7 @@ from see import COLS, H, KINDS, PLAYER, ROWS, UNIT, patches, shrink
 
 CELL = 5                        # units per map square
 HIGH = 160                      # squares above the floor that are remembered (800 units)
+SURE = 0.95                     # share of a column that must be solid to move a block off the grid
 EDGES = ((COLS[:-1] + COLS[1:] + 1) / 2 - PLAYER) / UNIT       # the lines between spots, in units from the player
 R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
@@ -65,17 +66,18 @@ class Map:
         big = solid[:HIGH // n * n, :solid.shape[1] // n * n]
         tiles = big.reshape(HIGH // n, n, -1, n).mean(3)
         full = (tiles.mean(1) > 0.6) & (tiles[:, :2].mean(1) > 0.4) & (tiles[:, -2:].mean(1) > 0.4)
+        cover = np.zeros_like(solid)
         for r in range(len(full)):
             for l, e in runs(full[r]):
-                rows.append([SOLID, l * 30, r * 30, e * 30, r * 30 + 30, 0, r * 30 + 15])
+                a, b = sides(big[r * n:(r + 1) * n].mean(0), l * n, e * n, n)
+                rows.append([SOLID, a * CELL, r * 30, b * CELL, r * 30 + 30, 0, r * 30 + 15])
+                cover[r * n:(r + 1) * n, a:b] = 1
         # what is left over: thin platforms and blocks that are off the grid
         # a thin slab on top of a full block: it is 14 units high
         for r in range(len(full) - 1):
             on = full[r] & ~full[r + 1] & (tiles[r + 1, :2].mean(0) > 0.6)
             for l, e in runs(on):
                 rows.append([SOLID, l * 30, r * 30 + 30, e * 30, r * 30 + 44, 0, r * 30 + 37])
-        cover = np.zeros_like(solid)
-        cover[:big.shape[0], :big.shape[1]] = np.kron(full, np.ones((n, n))).astype(np.uint8)
         cover = cv2.dilate(cover, np.ones((3, 3), np.uint8))
         left = (solid & (1 - cover)).astype(np.uint8)
         _, which, stat, _ = cv2.connectedComponentsWithStats(left, connectivity=4)
@@ -134,6 +136,28 @@ class Map:
         out = np.array(rows, np.float64).reshape(-1, 7)
         out[:, [1, 3]] += self.begin
         return out
+
+
+def sides(line, a, b, n):
+    """Where a row of blocks really begins and ends, if that is clearly not on the grid.
+
+    line = how much of every column is solid; a, b = the sides by the grid; n = squares per tile.
+    """
+    yes, no = line > SURE, line < 1 - SURE
+    l, r = a, b
+    if not no[a]:
+        while l > max(a - n, 0) and yes[l - 1]:
+            l -= 1
+    else:
+        while l < a + n // 2 and no[l]:
+            l += 1
+    if not no[b - 1]:
+        while r < min(b + n, len(line)) and yes[r]:
+            r += 1
+    else:
+        while r > b - n // 2 and no[r - 1]:
+            r -= 1
+    return (l if abs(l - a) > 1 else a), (r if abs(r - b) > 1 else b)
 
 
 def settle(l, d, r, u):

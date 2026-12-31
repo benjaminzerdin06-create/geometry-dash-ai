@@ -346,6 +346,29 @@ def steer(y, vy, want_y, want_vy, flip):
 
 
 @njit(cache=True)
+def doom(start, k, n, press, want, boxes, lo, hi):
+    """Where the player crashes if it goes on with these buttons for n more steps from step k, or 0.
+
+    A ship is steered along the path instead: want = height, speed, mode, upside down and if there
+    is a path at all, for every frame.
+    """
+    s = start.copy()
+    for j in range(k, k + n):
+        i = max(j - SPREAD, 0) // FRAME
+        if i >= len(press):
+            break
+        button = int(press[i])
+        if s[MODE] == SHIP:
+            if not want[i, 4]:
+                break
+            button = int(steer(s[Y], s[VY], want[i, 0], want[i, 1], want[i, 3]))
+        x = (j + 1) * SPEED / HZ
+        if step(s, x, button, boxes, lo, hi) <= 0:
+            return x
+    return 0.0
+
+
+@njit(cache=True)
 def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
     """Plays a plan with every button change moved by its own shift. Ship sections
     are steered using late, noisy height readings. Returns the x reached."""

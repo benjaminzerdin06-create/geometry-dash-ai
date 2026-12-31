@@ -18,7 +18,7 @@ import numpy as np
 from sim import FLOOR, HZ, MODE, SHIP, SPEED, Y, index, start_state, step
 
 REST = 514.7                    # the floor's row when the camera is down
-TOP, BOTTOM = 200, 480          # rows between which the camera keeps a cube (measured in recordings)
+TOP, BOTTOM = 200, 450          # rows between which the camera keeps a cube (measured in recordings)
 KEY = 3                         # steps before the game reacts to a key (LAG in live.py)
 WAIT = 1.0                      # seconds between a crash and the next attempt
 EVENTS = 512
@@ -35,7 +35,7 @@ class Camera:
         if s[MODE] == 0:
             row = self.floor - s[Y] * 2.25
             want = max(self.floor + max(TOP - row, 0) - max(row - BOTTOM, 0), REST)
-            self.floor += (want - self.floor) / (10 if want > self.floor else 6)
+            self.floor += (want - self.floor) / 10
         else:
             want = (697.5 if s[MODE] == SHIP else 628) + s[FLOOR] * 2.25
             self.floor += (want - self.floor) / 10
