@@ -844,7 +844,14 @@ class Scroll:
             return False
         stay = (now * stay).sum() / np.sqrt(size * (stay * stay).sum() + 1)
         move = (now * move).sum() / np.sqrt(size * (move * move).sum() + 1)
-        return stay > 0.5 and stay > move + 0.1
+        if stay <= 0.5 or stay <= move + 0.1:
+            return False
+        # strong lines in the background move too, only ten times slower
+        for k in range(1, max(int(round(shift * 0.15)), 1) + 1):
+            slow = a[:, use + k]
+            if (now * slow).sum() / np.sqrt(size * (slow * slow).sum() + 1) > stay:
+                return False
+        return True
 
     def see(self, t, frame):
         """Takes a quarter-size picture. Returns when the level stopped, or None while it moves."""
