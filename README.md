@@ -36,3 +36,13 @@ py -3.12 -m venv .venv
 | Time Machine | **beaten**, first attempt, with two coins |
 | Cycles | **beaten** |
 | xStep | **beaten** |
+
+## The second AI (in progress)
+
+This one only uses the screen, so it does not need a level's file:
+
+1. **Seeing** (`see.py`, `teach.py`): a small network marks blocks, spikes, portals, pads and orbs in a picture. It learns from pictures recorded while the first AI plays.
+2. **Remembering** (`memory.py`): joins many pictures into a map of the level.
+3. **Deciding** (`look.py`): plans the next second of play again and again.
+
+It has only been tested in the simulator so far. There it still crashes 6 to 10 times in each of two levels it was not trained on.

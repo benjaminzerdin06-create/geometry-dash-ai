@@ -3,7 +3,7 @@ import cv2
 import numpy as np
 
 from levels import HAZARD, ORB, PAD, PORTAL, SOLID
-from see import COLS, H, PLAYER, ROWS, UNIT, patches, shrink
+from see import COLS, H, KINDS, PLAYER, ROWS, UNIT, patches, shrink
 
 CELL = 5                        # units per map square
 HIGH = 160                      # squares above the floor that are remembered (800 units)
@@ -12,7 +12,7 @@ R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
 class Map:
     def __init__(self, length):
-        self.sum = np.zeros((HIGH, int(length // CELL) + 200, 6), np.float32)
+        self.sum = np.zeros((HIGH, int(length // CELL) + 200, 14), np.float32)
         self.seen = np.zeros(self.sum.shape[:2], np.float32)
 
     def add(self, net, picture, x, floor):
@@ -29,49 +29,76 @@ class Map:
         np.add.at(self.seen, (r, c), 1)
 
     def labels(self):
-        """0 empty, 1 solid, 2 hazard, 3 portal, 4 pad, 5 orb for every square."""
+        """The label from see.NAMES for every square."""
         lab = self.sum.argmax(2)
         lab[self.seen == 0] = 0
         return lab
 
-    def boxes(self):
-        """The map as hitboxes for the planner (portals, pads and orbs without their kind)."""
+    def boxes(self, sure=False):
+        """The map as hitboxes for the planner. sure = leave out what might be a mistake."""
         lab, rows = self.labels(), []
-        solid = (lab == 1).astype(np.uint8)
-        solid = cv2.morphologyEx(solid, cv2.MORPH_OPEN, np.ones((2, 2), np.uint8))
-        solid = cv2.morphologyEx(solid, cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8))
-        for c in range(solid.shape[1]):                 # stack equal columns into wide boxes
-            runs = np.nonzero(np.diff(np.r_[0, solid[:, c], 0].astype(int)))[0].reshape(-1, 2)
-            for a, b in runs:
-                if b - a < 2:
+        solid = cv2.medianBlur((lab == 1).astype(np.uint8), 3)
+        # most blocks fill whole tiles of a 30-unit grid
+        n = 30 // CELL
+        big = solid[:HIGH // n * n, :solid.shape[1] // n * n]
+        tiles = big.reshape(HIGH // n, n, -1, n).mean(3)
+        full = (tiles.mean(1) > 0.6) & (tiles[:, :2].mean(1) > 0.4) & (tiles[:, -2:].mean(1) > 0.4)
+        for r in range(len(full)):
+            for l, e in runs(full[r]):
+                rows.append([SOLID, l * 30, r * 30, e * 30, r * 30 + 30, 0, r * 30 + 15])
+        # what is left over: thin platforms and blocks that are off the grid
+        cover = np.zeros_like(solid)
+        cover[:big.shape[0], :big.shape[1]] = np.kron(full, np.ones((n, n))).astype(np.uint8)
+        cover = cv2.dilate(cover, np.ones((3, 3), np.uint8))
+        left = (solid & (1 - cover)).astype(np.uint8)
+        _, which, stat, _ = cv2.connectedComponentsWithStats(left, connectivity=4)
+        for j, (l, d, ww, hh, area) in enumerate(stat[1:], 1):
+            if area < (12 if sure else 6) or ww < 3 or hh < 2:
+                continue
+            part = which[d:d + hh, l:l + ww] == j
+            if part.mean() > 0.7:               # one plain box, without its rough edges
+                rs, cs = np.nonzero(part.mean(1) > 0.5)[0], np.nonzero(part.mean(0) > 0.5)[0]
+                rows.append([SOLID, *[v * CELL for v in (l + cs[0], d + rs[0], l + cs[-1] + 1, d + rs[-1] + 1)], 0, 0])
+                continue
+            for r in range(0 if sure else hh):
+                for u, e in runs(part[r]):
+                    if e - u >= 3:
+                        rows.append([SOLID, (l + u) * CELL, (d + r) * CELL, (l + e) * CELL, (d + r + 1) * CELL, 0, 0])
+        votes = self.sum.copy()
+        for kind, first, last, w, h, least in ((HAZARD, 2, 2, 6, 12, 3), (PORTAL, 3, 7, 34, 86, 20),
+                                               (PAD, 8, 10, 25, 5, 8), (ORB, 11, 13, 36, 36, 22)):
+            some = ((lab >= first) & (lab <= last)).astype(np.uint8)
+            if kind != HAZARD:                          # join the parts of one object
+                some = cv2.morphologyEx(some, cv2.MORPH_CLOSE, np.ones((5, 3), np.uint8))
+            n, which, stat, mid = cv2.connectedComponentsWithStats(some, connectivity=8)
+            for j, ((l, d, ww, hh, area), (cx, cy)) in enumerate(zip(stat[1:], mid[1:]), 1):
+                if area < least * (2 if sure else 1) or (sure and kind == HAZARD and min(ww, hh) < 2):
                     continue
-                lo, hi = [snap(v * CELL) for v in (a, b)]
-                last = open_boxes.get((lo, hi)) if (open_boxes := getattr(self, "_open", None)) else None
-                if last is not None and last[3] == c * CELL:
-                    last[3] += CELL
-                else:
-                    last = [SOLID, c * CELL, lo, (c + 1) * CELL, hi, 0, (lo + hi) / 2]
-                    rows.append(last)
-                    if open_boxes is None:
-                        self._open = {}
-                    self._open[(lo, hi)] = last
-        self._open = None
-        for kind, label, w, h in ((HAZARD, 2, 6, 12), (PORTAL, 3, 34, 86), (PAD, 4, 25, 5), (ORB, 5, 36, 36)):
-            n, _, stat, mid = cv2.connectedComponentsWithStats((lab == label).astype(np.uint8), connectivity=8)
-            for (l, d, ww, hh, area), (cx, cy) in zip(stat[1:], mid[1:]):
-                if area < 3:
-                    continue
-                if kind == HAZARD:                      # keep its shape, less the margin it was taught with
+                here = votes[d:d + hh, l:l + ww][which[d:d + hh, l:l + ww] == j]
+                action = KINDS[first + int(here.sum(0)[first:last + 1].argmax())][1]
+                if kind == HAZARD and ww * CELL <= 25 and hh * CELL <= 30:      # one spike
+                    cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
+                    tall = 6 if hh * CELL > 12 else 3
+                    l, r, d, u = cx - 4, cx + 4, cy - tall, cy + tall
+                elif kind == HAZARD:                    # a row of spikes, less the margin it was taught with
                     l, r, d, u = l * CELL + 3, (l + ww) * CELL - 3, d * CELL + 2, (d + hh) * CELL - 2
                 else:
                     cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
                     l, r, d, u = cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
-                rows.append([kind, l, d, r, u, 0, (d + u) / 2])
+                rows.append([kind, l, d, r, u, action, (d + u) / 2])
+        # a floor that was off the screen, or might have spikes, counts as deadly
+        p = np.exp(self.sum[:2] / np.maximum(self.seen[:2], 1)[..., None])
+        risky = (self.seen[:2].sum(0) == 0) | (p[..., 2].max(0) > (0.45 if sure else 0.25))
+        risky &= np.arange(len(risky)) * CELL > 300
+        for u, e in runs(risky):
+            rows.append([HAZARD, u * CELL + 3, 0, max(e * CELL - 3, u * CELL + 4), 6, 0, 3])
+        # the planner only looks at boxes that begin near the player, so cut up wide ones
+        rows = [[q[0], l, q[2], min(l + 60, q[3]), *q[4:]] if q[3] - q[1] > 60 else q
+                for q in rows for l in (np.arange(q[1], q[3], 60) if q[3] - q[1] > 60 else [q[1]])]
         rows.sort(key=lambda q: q[1])
         return np.array(rows, np.float64).reshape(-1, 7)
 
 
-def snap(v):
-    """Blocks sit on a grid of 30, so nearly right edges are put on it."""
-    near = round(v / 30) * 30
-    return near if abs(v - near) <= 5 else v
+def runs(line):
+    """Start and end of every unbroken run of True."""
+    return np.nonzero(np.diff(np.r_[0, np.asarray(line, int), 0]))[0].reshape(-1, 2)

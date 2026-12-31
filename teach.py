@@ -4,13 +4,14 @@
 """
 import argparse
 import time
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import cv2
 import numpy as np
 
 from levels import SOLID, Level
-from see import COLS, NAMES, ROWS, Net, H, R, W, truth
+from see import COLS, NAMES, ROWS, H, Net, W, even, pieces, truth
 
 HERE = Path(__file__).parent
 
@@ -20,9 +21,10 @@ def floors(lv, pictures, notes, want):
     height, then moved until the blocks' tops and bottoms match the picture."""
     solid = lv.boxes[lv.boxes[:, 0] == SOLID]
     out = np.full(len(notes), np.nan)
-    steady = False                          # the last ship or ball picture was where expected
     for i, (x, row, _) in enumerate(notes):
         w = want[min(np.searchsorted(want[:, 0], x), len(want) - 1)]
+        before = want[min(np.searchsorted(want[:, 0], x - 300), len(want) - 1)]
+        steady = w[4] != 0 and before[4] == w[4] and before[5] == w[5]     # the camera has settled
         guess = {1: 697.5 + w[5] * 2.25, 2: 628 + w[5] * 2.25}.get(int(w[4]), row + w[1] * 2.25)
         grey = cv2.cvtColor(pictures[i], cv2.COLOR_BGR2GRAY)
         edge = np.minimum(np.abs(cv2.Sobel(grey, cv2.CV_32F, 0, 1)), 200)
@@ -53,14 +55,14 @@ def floors(lv, pictures, notes, want):
         rest = value[np.abs(moves - moves[top]) > 8].max()
         if value[top] > 25 and value[top] > 1.15 * rest:
             out[i] = guess + moves[top]
-            steady = w[4] != 0 and abs(moves[top]) <= 4
-        elif steady and w[4] != 0:          # the camera does not move in these sections
+        elif steady:
             out[i] = guess
     return out
 
 
-def spots(level, each, rng):
+def spots(level, each):
     """Small picture pieces with their labels, with rare things picked more often."""
+    rng = np.random.default_rng(level)
     d = np.load(HERE / "data" / f"{level}.npz")
     pictures, notes, want = d["pictures"], d["notes"], d["want"]
     lv = Level(level)
@@ -68,31 +70,22 @@ def spots(level, each, rng):
     X, Y = [], []
     for i in np.nonzero(~np.isnan(where))[0]:
         lab = truth(lv.boxes, notes[i, 0], where[i]).ravel()
-        n = np.bincount(lab, minlength=6)
+        n = np.bincount(lab, minlength=14)
         p = 1 / np.sqrt(n[lab])
         pick = rng.choice(len(lab), each, replace=False, p=p / p.sum())
         small = cv2.resize(pictures[i], (W, H), interpolation=cv2.INTER_AREA)
-        pad = cv2.copyMakeBorder(small, R, R, R, R, cv2.BORDER_REPLICATE)
-        view = np.lib.stride_tricks.sliding_window_view(pad, (2 * R + 1, 2 * R + 1), axis=(0, 1))
         r, c = np.unravel_index(pick, (len(ROWS), len(COLS)))
-        X.append(view[ROWS[r], COLS[c]].reshape(each, -1).copy())
+        X.append(pieces(small, ROWS[r], COLS[c]))
         Y.append(lab[pick])
     print(f"level {level}: {len(X)} of {len(notes)} pictures used", flush=True)
     return np.concatenate(X), np.concatenate(Y).astype(int)
 
 
-def even(v):
-    """The same brightness clean-up as in see.patches."""
-    v = v.astype(np.float32).reshape(len(v), 3, -1) / 255
-    v -= v.mean((1, 2), keepdims=True)
-    return v / (v.std((1, 2), keepdims=True) + 0.05)
-
-
 def exam(net, x, y):
-    q = np.concatenate([net.run(even(x[i:i + 20000]).reshape(-1, x.shape[1]))[-1].argmax(1)
+    q = np.concatenate([net.run(even(x[i:i + 20000]).reshape(-1, x.shape[1] * x.shape[2]))[-1].argmax(1)
                         for i in range(0, len(x), 20000)])
     return " ".join(f"{NAMES[c]} {100 * (q[y == c] == c).mean():.0f}/{100 * (y[q == c] == c).mean() if (q == c).any() else 0:.0f}"
-                    for c in range(6) if (y == c).any())
+                    for c in range(14) if (y == c).any())
 
 
 def main():
@@ -103,18 +96,20 @@ def main():
     a.add_argument("--out", default="eyes.npz")
     a = a.parse_args()
     rng = np.random.default_rng(0)
-    levels = sorted(int(p.stem) for p in (HERE / "data").glob("*.npz"))
-    sets = {n: spots(n, a.each, rng) for n in levels}
+    levels = sorted(int(p.stem) for p in (HERE / "data").glob("*.npz") if p.stem.isdigit())
+    with ProcessPoolExecutor(4) as pool:
+        sets = dict(zip(levels, pool.map(spots, levels, [a.each] * len(levels))))
     X = np.concatenate([sets[n][0] for n in levels if n not in a.hold])
     Y = np.concatenate([sets[n][1] for n in levels if n not in a.hold])
-    print("training spots", len(X), dict(zip(NAMES, np.bincount(Y, minlength=6).tolist())), flush=True)
+    print("training spots", len(X), dict(zip(NAMES, np.bincount(Y, minlength=14).tolist())), flush=True)
     net, begin, k = Net(), time.time(), 0
-    weight = np.ones(6, np.float32)
+    weight = np.ones(14, np.float32)
+    rare = np.nonzero(Y > 2)[0]
     while (gone := time.time() - begin) < a.seconds:
-        i = rng.integers(0, len(X), 512)
-        x = even(X[i])[:, rng.permutation(3)]       # any colour scheme must look familiar
-        if rng.random() < 0.3:
-            x = -x
+        i = np.r_[rng.integers(0, len(X), 440), rng.choice(rare, 72)]
+        x = even(X[i])
+        plain = (Y[i] < 3) & (rng.random(512) < 0.6)    # blocks and spikes come in any colour
+        x[plain] = x[plain][:, rng.permutation(3)] * (-1 if rng.random() < 0.3 else 1)
         x += rng.normal(0, 0.1, x.shape).astype(np.float32)
         net.learn(x.reshape(512, -1), Y[i], weight, rate=1e-3 * max(1 - gone / a.seconds, 0.05))
         k += 1

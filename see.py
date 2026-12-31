@@ -1,16 +1,23 @@
 """The second AI's eyes: a small network that labels what is in a picture of the game.
 
-Every 5 x 5 unit spot of the screen gets one label: empty, solid, hazard, portal, pad or orb.
+Every 5 x 5 unit spot of the screen gets one label: empty, solid, hazard, or one of the
+kinds of portals, pads and orbs.
 It runs on the processor only and needs nothing but numpy and OpenCV.
 """
 import cv2
 import numpy as np
 
-NAMES = ["empty", "solid", "hazard", "portal", "pad", "orb"]
+NAMES = ["empty", "solid", "hazard", "cube portal", "ship portal", "ball portal", "normal gravity",
+         "flipped gravity", "yellow pad", "pink pad", "blue pad", "yellow orb", "pink orb", "blue orb"]
+# label -> (what it is for the planner, its action)
+KINDS = {1: (0, 0), 2: (1, 0), 3: (2, 0), 4: (2, 1), 5: (2, 2), 6: (2, 10), 7: (2, 11),
+         8: (3, 0), 9: (3, 1), 10: (3, 2), 11: (4, 0), 12: (4, 1), 13: (4, 2)}
+LABEL = {v: k for k, v in KINDS.items()}
 W, H = 228, 128                 # size the picture is shrunk to: one pixel is 2.5 units
 UNIT = W * 2.25 / 1280          # pixels per game unit in the small picture
 PLAYER = 469.5 * W / 1280       # the player's column
-R = 8                           # a spot is judged from the 17 x 17 pixels around it
+R = 8                           # a spot is judged from the 17 x 17 pixels around it,
+                                # and from 11 x 11 pixels of a picture three times smaller
 COLS = np.arange(int(PLAYER) - 40, W - 14, 2)
 ROWS = np.arange(2, H - 1, 2)
 
@@ -28,26 +35,41 @@ def truth(boxes, x, floor):
     for kind in (3, 4, 2, 0, 1):                    # dangerous things are drawn last
         for b in near[near[:, 0] == kind]:
             l, d, r, u = b[1:5]
-            if kind in (1, 3):                      # tiny hitboxes: mark a little more
+            if kind == 1:                           # tiny hitboxes: mark a little more
                 l, r, d, u = l - 3, r + 3, d - 2, u + 2
-            out[np.ix_((uy > d) & (uy < u), (ux > l) & (ux < r))] = kind + 1
+            elif kind == 3:
+                l, r, d, u = l - 2, r + 2, d - 4, u + 4
+            out[np.ix_((uy > d) & (uy < u), (ux > l) & (ux < r))] = LABEL[kind, int(b[5])]
     out[uy < 0] = 1                                 # below the floor
     return out
 
 
-def patches(small, rows, cols):
-    """Colours around each spot, made independent of the level's brightness."""
-    p = cv2.copyMakeBorder(small, R, R, R, R, cv2.BORDER_REPLICATE)
-    v = np.lib.stride_tricks.sliding_window_view(p, (2 * R + 1, 2 * R + 1), axis=(0, 1))[rows, cols]
-    v = v.reshape(len(rows), 3, -1).astype(np.float32) / 255
+def pieces(small, rows, cols):
+    """The colours around each spot, close by and further away: (spots, 3 colours, pixels)."""
+    far = cv2.resize(small, (W // 3, H // 3), interpolation=cv2.INTER_AREA)
+    out = []
+    for p, r, a, b in ((small, R, rows, cols), (far, 5, np.minimum(rows // 3, H // 3 - 1), np.minimum(cols // 3, W // 3 - 1))):
+        p = cv2.copyMakeBorder(p, r, r, r, r, cv2.BORDER_REPLICATE)
+        v = np.lib.stride_tricks.sliding_window_view(p, (2 * r + 1, 2 * r + 1), axis=(0, 1))[a, b]
+        out.append(v.reshape(len(rows), 3, -1))
+    return np.concatenate(out, 2)
+
+
+def even(v):
+    """Makes the colours independent of the level's brightness."""
+    v = v.astype(np.float32) / 255
     v -= v.mean((1, 2), keepdims=True)
-    return (v / (v.std((1, 2), keepdims=True) + 0.05)).reshape(len(rows), -1)
+    return v / (v.std((1, 2), keepdims=True) + 0.05)
+
+
+def patches(small, rows, cols):
+    return even(pieces(small, rows, cols)).reshape(len(rows), -1)
 
 
 class Net:
     """Two hidden layers, trained with Adam."""
 
-    def __init__(self, sizes=(867, 96, 48, 6), seed=0):
+    def __init__(self, sizes=(1230, 96, 48, 14), seed=0):
         rng = np.random.default_rng(seed)
         self.w = [rng.normal(0, np.sqrt(2 / a), (a, b)).astype(np.float32) for a, b in zip(sizes, sizes[1:])]
         self.b = [np.zeros(b, np.float32) for b in sizes[1:]]

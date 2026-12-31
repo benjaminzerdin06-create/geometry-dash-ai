@@ -3,3 +3,4 @@ __pycache__/
 frames/
 last_run.json
 data/
+trial_*.npz

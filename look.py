@@ -21,6 +21,16 @@ def decide(boxes, x, state, ahead=AHEAD, keep=KEEP):
     return plan(seen, x + ahead, start=state.copy(), x=x, keep=keep)[0]
 
 
+def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP):
+    """Like decide, but if everything ahead looks blocked, ignores what might be a mistake."""
+    presses = decide(boxes, x, state, ahead, keep)
+    if len(presses) * FRAME * SPEED / HZ < ahead - 10:
+        other = decide(sure, x, state, ahead, keep)
+        if len(other) > len(presses):
+            return other
+    return presses
+
+
 def play(lv, ahead=AHEAD, keep=KEEP):
     """Plays a level in the simulator. Returns (x reached, ms taken by each decision)."""
     lo, hi = index(lv.boxes, lv.end)
