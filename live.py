@@ -15,6 +15,7 @@ import argparse
 import copy
 import ctypes
 import os
+import itertools
 import multiprocessing as mp
 import sys
 import time
@@ -31,7 +32,8 @@ from learn import MOST, Experience
 from look import ROOM, decide_seen, roomy
 from levels import PAD, PORTAL, SOLID
 from memory import CELL, HIGH, Map
-from sim import (BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, USED, VY, Y, doom, glide, index,
+from see import NAMES
+from sim import (BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, SHIP, SMALL, SPEED, SPREAD, UFO, USED, VY, Y, doom, glide, index,
                  chase, plan, retrace, start_state, steer, step, sturdiness, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
@@ -55,7 +57,7 @@ QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALI
 
 class Shared:
     SHAPES = [("n", (32,), np.float64), ("pic", (2, 360, 640, 3), np.uint8), ("press", (FRAMES,), np.int8),
-              ("want", (FRAMES, 5), np.float32), ("dream", (FRAMES,), np.int8), ("dwant", (FRAMES, 5), np.float32), ("sum", (HIGH, WIDE, 14), np.float32), ("seen", (HIGH, WIDE), np.float32),
+              ("want", (FRAMES, 5), np.float32), ("dream", (FRAMES,), np.int8), ("dwant", (FRAMES, 5), np.float32), ("sum", (HIGH, WIDE, len(NAMES)), np.float32), ("seen", (HIGH, WIDE), np.float32),
               ("did", (FRAMES * FRAME,), np.int8)]
 
     def __init__(self, name=None):
@@ -76,13 +78,13 @@ class Shared:
 def planned(want, x):
     """The height that the player should have at x, or nan if there is no plan for there.
 
-    Also nan for a ship: the camera stands still then, and a ship is never exactly on its path.
+    Also nan if it is not on foot: the camera does not follow the player then.
     """
     i = (x / SPEED * HZ + 1 - SPREAD) / FRAME - 1       # row i belongs to the end of frame i
     if not 0 <= i < FRAMES - 1:
         return np.nan
     a, b = want[int(i)], want[int(i) + 1]
-    if not (a[4] and b[4]) or a[2] == SHIP or b[2] == SHIP:
+    if not (a[4] and b[4]) or a[2] != CUBE or b[2] != CUBE:
         return np.nan
     return float(a[0] + (b[0] - a[0]) * (i - int(i)))
 
@@ -157,7 +159,7 @@ class Body:
         self.s, self.k = start_state(), 0
         self.seen, self.odd, self.path = [], 0, []
         self.guess = []                 # step, height by physics alone, height seen
-        self.states = []                # x, height, vertical speed, mode, upside down, standing
+        self.states = []                # x, height, vertical speed, mode, upside down, small
         self.whole = []                 # x and everything the simulator knows about the player there
         self.last = None                # the last pad, ring or portal that it used
         self.gate = None                # the last portal
@@ -172,7 +174,7 @@ class Body:
         out = np.zeros((FRAMES, 5), np.float32)
         x = ((np.arange(FRAMES) + 1) * FRAME + SPREAD - 1) * SPEED / HZ
         i = np.clip(np.searchsorted(q[:, 0], x), 0, len(q) - 1)
-        out[:] = np.column_stack([np.interp(x, q[:, 0], q[:, 1]), np.interp(x, q[:, 0], q[:, 2]), q[i, 3], q[i, 4], x <= end])
+        out[:] = np.column_stack([np.interp(x, q[:, 0], q[:, 1]), np.interp(x, q[:, 0], q[:, 2]), q[i, 3], q[i, 4], (x <= end) * (1 + q[i, 5])])
         out[x > end] = 0
         early = x < q[0, 0] - 3                 # it was not watching yet
         out[early] = before[early]
@@ -204,17 +206,20 @@ class Body:
         Returns x, height, speed of the throw and if it fell onto the pad, or None if no throw
         explains it. Pads lie on blocks, so a throw from a block's height is more likely.
         """
+        if self.s[MODE] in (SHIP, UFO):
+            return None
         ks, by, ys = np.array(self.guess).T
+        half, less = (9, 0.8) if self.s[SMALL] else (15, 1.0)
         best = (6.0, None)                      # the arc may be this far off on average
         for k in range(int(ks[-1]) - 45, int(ks[-1]) - 6):
             if k < ks[0]:
                 continue
             y0, m = np.interp(k, ks, by), np.maximum(ks - k, 0)
             falls = up * (np.interp(k - 4, ks, by) - y0) > 3
-            foot = up * y0 - (19 if falls else 15)
+            foot = up * y0 - (half + 4 if falls else half)
             grid = min(abs(foot - 30 * round(foot / 30)), 10)
             for v in (16.0, 10.4):
-                arc = y0 + up * (v * K * m - GRAVITY * K * K * m * (m + 1) / 2)
+                arc = y0 + up * (v * less * K * m - GRAVITY * K * K * m * (m + 1) / 2)
                 off = np.where(m > 0, arc, by) - ys
                 off = float(np.sqrt((off[ks > ks[-1] - 60] ** 2).mean())) + 0.2 * grid
                 if off < best[0]:
@@ -232,7 +237,7 @@ class Body:
         """1 if it stands somewhere. At the top of a jump the height hardly changes for a moment either."""
         if np.ptp(ys) >= 2.5:
             return 0
-        x, foot = self.x, ys.mean() - 15 * up
+        x, foot = self.x, ys.mean() - (9 if self.s[SMALL] else 15) * up
         b = boxes[(boxes[:, 0] == SOLID) & (boxes[:, 1] < x + 15) & (boxes[:, 3] > x - 15)]
         if (abs(b[:, 4 if up > 0 else 2] - foot) < 6).any() or up > 0 and abs(foot - self.s[FLOOR]) < 6:
             return 1
@@ -248,29 +253,30 @@ class Body:
         self.asked = k
         planned = np.array([press[max(q - SPREAD, 0) // FRAME] for q in range(int(ks[0]), k)], np.int64)
         ship, best = s[MODE] == SHIP, (1.8, None)
-        now = chase(ks, ys, s[FLIP]) if ship else retrace(ks, ys, s[MODE], s[FLIP], planned, boxes, lo, hi)[0]
+        now = chase(ks, ys, s[FLIP], s[SMALL]) if ship else retrace(ks, ys, s[MODE], s[FLIP], planned, boxes, lo, hi, s[SMALL])[0]
         if now < 4:
             return False
         # a ship is steered, so what the button did is only known when it thought to be something else
         for keys in ((0 * planned, 0 * planned + 1) if ship else (planned,)):
-            for mode in (CUBE, SHIP, BALL):
-                for flip in (0.0, 1.0):
-                    if (mode, flip) == (s[MODE], s[FLIP]) or ship and mode == SHIP:
-                        continue
-                    off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi)
-                    off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode == BALL)       # the usual things first
-                    if off < best[0] and (end[MODE], end[FLIP]) == (mode, flip):
-                        best = off, end
+            for mode, flip, small in itertools.product((CUBE, SHIP, BALL, UFO), (0.0, 1.0), (0.0, 1.0)):
+                if (mode, flip, small) == (s[MODE], s[FLIP], s[SMALL]) or ship and mode == SHIP:
+                    continue
+                off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small)
+                off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode in (BALL, UFO)) + 0.5 * (small != s[SMALL])     # the usual things first
+                if off < best[0] and (end[MODE], end[FLIP], end[SMALL]) == (mode, flip, small):
+                    best = off, end
         if best[1] is None or now < 3 * best[0]:
             return False
         end, x, y = best[1], ks[0] * SPEED / HZ, ys[0]
         if end[FLIP] != s[FLIP]:
             exp.changed(x, y, 11 if end[FLIP] else 10, self.gate)
+        if end[SMALL] != s[SMALL]:
+            exp.changed(x, y, 21 if end[SMALL] else 20, self.gate)
         if end[MODE] != s[MODE]:
             exp.changed(x, y, int(end[MODE]), self.gate)
             self.entered = x
             if end[MODE] != CUBE:
-                tall = 300.0 if end[MODE] == SHIP else 240.0
+                tall = 240.0 if end[MODE] == BALL else 300.0
                 end[FLOOR] = max(0.0, np.floor((y - tall / 2) / 30) * 30)
                 end[CEIL] = end[FLOOR] + tall
         else:
@@ -286,17 +292,17 @@ class Body:
         So where it rests tells how high they are. The portal alone is not enough: its height is
         rounded to whole blocks, and one that looks a bit too low can move the ceiling by a block.
         """
-        s, ship = self.s, self.s[MODE] == SHIP
+        s, flies = self.s, self.s[MODE] != BALL
         self.rows = [q for q in self.rows if q[0] > self.k - 45] + [(self.k, floor)]
         rows = [q[1] for q in self.rows]
         if s[MODE] == CUBE or self.k - self.rows[0][0] < 30 or max(rows) - min(rows) > 3:
             return
-        base = (floor - (697.5 if ship else 629)) / PX
+        base = (floor - (697.5 if flies else 629)) / PX
         near = round(base / 30) * 30.0
         if near < 0 or abs(base - near) > 5 or (self.k * SPEED / HZ - self.entered) < 75:
             return
         if near != s[FLOOR]:
-            tall = 300.0 if ship else 240.0
+            tall = 300.0 if flies else 240.0
             for x, q in [*self.whole, (self.x, s)]:
                 if x >= self.entered and q[MODE] == s[MODE]:
                     q[FLOOR], q[CEIL] = near, near + tall
@@ -307,23 +313,26 @@ class Body:
         """Moves on to step k, where the player was seen at height y."""
         self.renumber(boxes)
         s = self.s
-        way = s[MODE], s[FLIP]
+        way = s[MODE], s[FLIP], s[SMALL]
         self.forward(k, press, boxes, lo, hi)
         self.k = k
-        if way != (s[MODE], s[FLIP]):
+        if way != (s[MODE], s[FLIP], s[SMALL]):
             self.since = k
         if way[0] != s[MODE]:
             self.entered = self.x
         if s[USED] >= 0:
             self.last = boxes[int(s[USED])].copy()
             self.gate = self.last if self.last[0] == PORTAL else self.gate
-        self.path.append((self.x, y))
+        half = 9.0 if s[SMALL] else 15.0
+        self.path.append((self.x, y, half))
         self.seen = (self.seen + [(k, y)])[-14:]
         miss = y - s[Y]
         self.guess = (self.guess + [(k, s[Y], y)])[-30:]
         if (s[MODE] == SHIP or self.odd > 1) and k - self.asked > 8 and self.mistaken(press, boxes, lo, hi, exp):
             return miss
         if s[MODE] == SHIP:
+            if s[GROUND] and abs(miss) < 4:     # it lies on something, so its height is certain
+                return miss
             s[Y] += 0.5 * miss
             s[VY] += 0.12 * miss
             return miss
@@ -338,19 +347,19 @@ class Body:
             up = -1 if s[FLIP] else 1
             # gravity bends the path, so take that out before looking at its slope
             ago = ks[-1] - ks
-            bend = up * (GRAVITY if s[MODE] == CUBE else 0.6 * GRAVITY) * K * K * ago * (ago - 1) / 2
+            bend = up * {CUBE: 1.0, BALL: 0.6, UFO: 0.5}[int(s[MODE])] * GRAVITY * K * K * ago * (ago - 1) / 2
             speed = np.polyfit(-ago, ys + bend, 1)[0] / K
             pressed = any(press[max(q - SPREAD, 0) // FRAME] for q in range(k - 40, k))
             if speed * up > 5 and not pressed and s[VY] * up < 5:
                 at = self.thrown(up)
                 if at:
-                    exp.bounce(*at[:3], s[FLIP], at[3], boxes)
+                    exp.bounce(*at[:3], s[FLIP], at[3], boxes, half)
             fell, s[Y], s[VY] = s[VY] * up < -4, y, speed
             s[GROUND] = self.stands(ys, up, boxes)
             if fell and up > 0 and np.ptp(ys) < 2.5 and ys.mean() > 20:     # it should be falling, but something holds it
                 b = boxes[(boxes[:, 0] == SOLID) & (boxes[:, 1] < self.x + 15) & (boxes[:, 3] > self.x - 15)]
-                if not (abs(b[:, 4] - ys.mean() + 15) < 6).any():
-                    exp.stood.append((self.x, float(ys.mean())))
+                if not (abs(b[:, 4] - ys.mean() + half) < 6).any():
+                    exp.stood.append((self.x, float(ys.mean()), half))
                 s[GROUND] = 1
             if s[GROUND]:
                 s[VY] = 0
@@ -442,7 +451,7 @@ def path_of(s, first, presses, before, boxes, lo, hi):
             keep = q.copy()
             if step(q, ((first + i) * FRAME + j + 1) * SPEED / HZ, int(p if j >= SPREAD else b), boxes, lo, hi) <= 0:
                 q[:] = keep
-        out[i] = q[Y], q[VY], q[MODE], q[FLIP], 1
+        out[i] = q[Y], q[VY], q[MODE], q[FLIP], 1 + q[SMALL]
     return out
 
 
@@ -457,7 +466,7 @@ def joins(way, presses, trail, lead, first):
     same = presses[:n] == lead[first:first + n]
     same[2:] &= same[1:-1] & same[:-2]          # a button remembers what was before
     same[:2] = False
-    same &= (b[:, 4] > 0) & (a[:, 2] == b[:, 2]) & (a[:, 3] == b[:, 3]) & (a[:, 2] != SHIP)
+    same &= (b[:, 4] == a[:, 4]) & (a[:, 2] == b[:, 2]) & (a[:, 3] == b[:, 3]) & (a[:, 2] != SHIP)
     same &= (abs(a[:, 0] - b[:, 0]) < 2) & (abs(a[:, 1] - b[:, 1]) < 0.4)
     return int(np.argmax(same)) + 1 if same.any() else 0
 
@@ -511,7 +520,7 @@ def dreamer(name, jobs):
             sh.dream[:] = 0
             sh.dream[:len(presses)] = presses
             sh.dwant[:] = 0
-            sh.dwant[:len(presses)] = np.column_stack([way[rows][:, [1, 3, 4, 6]], np.ones(len(rows))])
+            sh.dwant[:len(presses)] = np.column_stack([way[rows][:, [1, 3, 4, 6]], 1 + way[rows][:, 7]])
             n[D_END], n[D_GOOD] = x, chance < 0.7 * worked
             n[D_NEW] += 1
             if n[QUIT] or not jobs.empty():
@@ -531,8 +540,12 @@ def planner(name, seed, log, memory, crashes, found):
     if memory and Path(memory).exists():                # go on where the last session stopped
         old = np.load(memory)
         wide = old["sum"].shape[1]
-        level.sum[:, :wide], level.seen[:, :wide] = old["sum"], old["seen"]
-        exp.deaths, exp.pads, exp.safe = [tuple(d) for d in old["deaths"]], old["pads"].tolist(), old["safe"]
+        kinds, safe = old["sum"].shape[2], old["safe"]          # files from before it knew all kinds and sizes have fewer columns
+        rows = len(old["sum"])
+        level.sum[:rows, :wide, :kinds], level.seen[:rows, :wide] = old["sum"], old["seen"]
+        level.sum[:rows, :wide, kinds:] = np.log(0.02) * old["seen"][..., None]
+        exp.deaths, exp.pads = [tuple(d) for d in old["deaths"]], old["pads"].tolist()
+        exp.safe = safe if safe.shape[1] == 3 else np.column_stack([safe, np.full(len(safe), 15.0)])
         exp.maybe = [tuple(q) for q in old["maybe"]] if "maybe" in old else []
         exp.floors = [tuple(q) for q in old["floors"]] if "floors" in old else []
         exp.portals = old["portals"].tolist() if "portals" in old else []
@@ -540,13 +553,14 @@ def planner(name, seed, log, memory, crashes, found):
         far, best = float(old["far"]), old["press"].copy()
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
-        whole = [(v[0], v[1:].copy()) for v in old["whole"]] if "whole" in old else []
+        whole = [(v[0], np.r_[v[1:], np.zeros(NS + 1 - len(v))]) for v in old["whole"]] if "whole" in old else []
     n[READY2] = 1
     body, ways, route, used, weak, back = None, None, 0.0, 0, False, None
     before, many = exp, MANY
     if far:
         crashes.put((copy.deepcopy(exp), whole, best.copy(), far, 0))
     made = []                           # what it decided, to find out later why something went wrong
+    walls = []                          # and the maps on which it found no way
     while not n[QUIT]:
         if n[ATTEMPT] != tries or not n[ALIVE]:
             if body is not None and body.path:          # the attempt is over: learn from it
@@ -565,7 +579,7 @@ def planner(name, seed, log, memory, crashes, found):
                                 last_y = body.s[Y] + body.s[VY] * K * (at - body.k)
                             else:
                                 last_y = body.forward(at, sh.press, boxes, lo, hi, body.s.copy())[Y]
-                            path = np.vstack([path, (x, last_y)])
+                            path = np.vstack([path, (x, last_y, path[-1, 2])])
                         exp.add(path, sure)     # only real sightings: a line between them could cut a corner
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
                     if x > far + 20:
@@ -653,7 +667,7 @@ def planner(name, seed, log, memory, crashes, found):
         body.room(floor, exp)
         misses.append(abs(miss))
         # if the physics got it wrong here, the route to repeat should hold what was seen
-        body.states.append((x, s[Y] if abs(s[Y] - y) < 8 else y, s[VY], s[MODE], s[FLIP]))
+        body.states.append((x, s[Y] if abs(s[Y] - y) < 8 else y, s[VY], s[MODE], s[FLIP], s[SMALL]))
         body.whole.append((x, s.copy()))
         if s[MODE] != SHIP and s[GROUND] and 1 < abs(miss) < 14:
             n[FIX] = -0.3 * miss * PX
@@ -708,6 +722,8 @@ def planner(name, seed, log, memory, crashes, found):
             if crash:
                 continue
             presses = lead[first:first + 8].copy() if x < far - 100 else np.array([int(tries) // 2 % 2] * 8, np.int8)
+        if len(presses) * FRAME * SPEED / HZ < view - 10:
+            walls = walls[-60:] + [(tries, x1, view, ahead.copy(), boxes)]
         took = (time.perf_counter() - n[ZERO]) * HZ / FRAME - k // FRAME
         if x + SIGHT < far and keep != 160:     # on a busy computer it has to compare fewer
             calm = calm[-19:] + [took]
@@ -749,7 +765,8 @@ def planner(name, seed, log, memory, crashes, found):
                             halls=np.array(exp.halls).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
                             whole=np.array([np.r_[v[0], v[1]] for v in whole]))
     np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=known.boxes(),
-             sure=known.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), made=np.array(made), allow_pickle=True)
+             sure=known.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), made=np.array(made),
+             walls=np.array([*walls, None], object)[:-1], allow_pickle=True)
 
 
 # ---------------------------------------------------------------- main
@@ -757,12 +774,24 @@ class Helm:
     """Knows where the ship is at any moment: from the last pictures and from what the button did since."""
 
     def __init__(self):
-        self.t, self.y, self.v = None, 0.0, 0.0
+        self.t, self.y, self.v, self.small = None, 0.0, 0.0, False
         self.keys = [(0.0, False)]              # when the button changed
+        self.rest = None                        # the height where it lies on something, and if that is above it
 
     def key(self, t, down):
         if down != self.keys[-1][1]:
             self.keys = self.keys[-30:] + [(t, down)]
+
+    def lie(self, y, above):
+        self.rest = y, above
+        self.y, self.v = self.held(self.y, self.v)
+
+    def held(self, y, v):
+        """It cannot go through what it lies on."""
+        if self.rest is None:
+            return y, v
+        at, above = self.rest
+        return (min(y, at), min(v, 0.0)) if above else (max(y, at), max(v, 0.0))
 
     def to(self, t, flip):
         """Height and speed at time t."""
@@ -771,7 +800,7 @@ class Helm:
             return self.y, self.v
         when = self.t + (np.arange(n) + 0.5 - LAG) / HZ         # a button works a little later
         i = np.searchsorted([k[0] for k in self.keys], when) - 1
-        return glide(self.y, self.v, flip, np.array([k[1] for k in self.keys], np.int64)[np.maximum(i, 0)])
+        return self.held(*glide(self.y, self.v, flip, np.array([k[1] for k in self.keys], np.int64)[np.maximum(i, 0)], float(self.small)))
 
     def see(self, t, y, v, flip):
         """A picture taken at time t shows the ship at height y. v = its speed if this is the first one."""
@@ -783,7 +812,7 @@ class Helm:
         self.t, miss = t, y - self.y
         self.y += (1 - np.exp(-gap / 0.020)) * miss
         self.v += (1 - np.exp(-gap / 0.060)) * miss / (0.040 * HZ * K)
-        self.v = min(max(self.v, -8.0), 8.0)
+        self.y, self.v = self.held(self.y, min(max(self.v, -9.5), 9.5))
 
 
 class Scroll:
@@ -919,10 +948,15 @@ def main():
             i = max(int((now - n[ZERO]) * HZ + LAG) + 1, 0)     # the first step that feels it
             sh.did[i:i + HZ] = down
 
-        def hold(w):
-            """Steers the ship to where it should be when the button works."""
+        def hold(w, planned):
+            """Steers the ship to where it should be when the button works. planned = the button by the plan."""
             y, v = helm.to(time.perf_counter() + LAG / HZ, w[3])
-            push(bool(steer(y, v, w[0], w[1], w[3])))
+            if w[1] == 0 and abs(y - w[0]) < 5:             # it should lie on something: press it against that
+                helm.lie(w[0], planned != bool(w[3]))
+                push(planned)
+            else:
+                helm.rest = None
+                push(bool(steer(y, v, w[0], w[1], w[3])))
 
         quiet, met = time.perf_counter(), 0
         dead = True                             # first wait for a fresh start
@@ -938,7 +972,7 @@ def main():
                     if 0 <= i < FRAMES and sh.want[i, 2] != SHIP:
                         push(bool(sh.press[i]))
                     elif 0 <= i < FRAMES and sh.want[i, 4] and helm.t:      # so does the ship, between pictures too
-                        hold(sh.want[i].copy())
+                        hold(sh.want[i].copy(), bool(sh.press[i]))
                 time.sleep(0.0003)
                 continue
             frame = eyes.frame
@@ -1006,10 +1040,11 @@ def main():
                 else:
                     i = min(max(int(((time.perf_counter() - n[ZERO]) * HZ - SPREAD + LAG) / FRAME), 0), FRAMES - 1)
                     w = sh.want[i].copy()
+                    helm.small = w[4] > 1
                     if w[4] and w[2] == SHIP and (row is not None or helm.t):
                         if row is not None:
                             helm.see(t, (n[S_FLOOR] - row) / PX, float(w[1]), w[3])
-                        hold(w)
+                        hold(w, bool(sh.press[i]))
                     else:
                         helm.t = None
                         push(bool(sh.press[i]))

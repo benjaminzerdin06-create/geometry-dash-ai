@@ -7,7 +7,7 @@ import time
 
 import numpy as np
 
-from levels import HAZARD, PORTAL, Level
+from levels import HAZARD, PORTAL, SOLID, Level
 from sim import FRAME, HZ, MODE, SHIP, SPEED, index, plan, start_state, step
 
 AHEAD = 330.0       # units visible in front of the player
@@ -24,18 +24,26 @@ def decide(boxes, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
 
 
 def roomy(boxes, margin, ship=False):
-    """The same map with spikes and blocks a bit bigger wherever the player is a ship.
+    """The same map with more room around spikes and the fronts of blocks wherever the player is a ship.
 
-    A real ship wobbles around its path, so a path that only just fits is a bad one.
-    ship = whether the player is a ship at the start of this map.
+    A real ship wobbles around its path, so a path that only just fits is a bad one. But it can slide
+    along the top or the bottom of blocks. ship = whether the player is a ship at the start of this map.
     """
-    out, change = boxes.copy(), boxes[(boxes[:, 0] == PORTAL) & (boxes[:, 5] < 3)]
+    out, change = boxes.copy(), boxes[(boxes[:, 0] == PORTAL) & (boxes[:, 5] < 10)]
     before = np.searchsorted(change[:, 1], boxes[:, 1], side="right")
     mode = np.r_[1.0 if ship else 0.0, change[:, 5]][before] == 1
-    grow = mode & (boxes[:, 0] <= HAZARD)
+    grow = mode & (boxes[:, 0] == HAZARD)
     out[grow, 2] -= margin
     out[grow, 4] += margin
     out[grow, 1] -= EARLY * margin
+    solid, guards = boxes[boxes[:, 0] == SOLID], []
+    for b in boxes[mode & (boxes[:, 0] == SOLID)]:      # something deadly in front of it, unless that is another block
+        before = solid[(solid[:, 1] < b[1] - 1) & (solid[:, 3] > b[1] - 1)]
+        top = not ((before[:, 4] > b[4] - 1) & (before[:, 2] < b[4])).any()
+        bottom = not ((before[:, 2] < b[2] + 1) & (before[:, 4] > b[2])).any()
+        if top or bottom:
+            guards.append([HAZARD, b[1] - EARLY * margin, b[2] - margin * bottom + 1, b[1], b[4] + margin * top - 1, 0, 0])
+    out = np.vstack([out, np.reshape(guards, (-1, boxes.shape[1]))])
     return out[np.argsort(out[:, 1], kind="stable")]
 
 

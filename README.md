@@ -4,7 +4,7 @@ An AI that plays Geometry Dash on Windows.
 It works in three steps:
 
 1. **Labels** (`levels.py`): reads a main level from your own copy of the game and marks what is solid, deadly, a portal, a pad or an orb.
-2. **Planning** (`sim.py`): a copy of the game's physics finds a safe route, then tests it with random timing errors.
+2. **Planning** (`sim.py`): a copy of the game's physics (cube, ship, ball and UFO, normal and small) finds a safe route, then tests it with random timing errors. The numbers for the UFO and for small players come from [a public rebuild of the game's movement code](https://github.com/camden314/gdp) and have not been checked in the real game yet.
 3. **Playing** (`play.py`): watches the game window, presses Space on time, and steers the ship by comparing its real height with the plan.
 
 The game's files are only read, and the game itself is not modified.

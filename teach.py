@@ -25,7 +25,7 @@ def floors(lv, pictures, notes, want):
         w = want[min(np.searchsorted(want[:, 0], x), len(want) - 1)]
         before = want[min(np.searchsorted(want[:, 0], x - 300), len(want) - 1)]
         steady = w[4] != 0 and before[4] == w[4] and before[5] == w[5]     # the camera has settled
-        guess = {1: 697.5 + w[5] * 2.25, 2: 628 + w[5] * 2.25}.get(int(w[4]), row + w[1] * 2.25)
+        guess = {1: 697.5 + w[5] * 2.25, 2: 628 + w[5] * 2.25, 3: 697.5 + w[5] * 2.25}.get(int(w[4]), row + w[1] * 2.25)
         grey = cv2.cvtColor(pictures[i], cv2.COLOR_BGR2GRAY)
         edge = np.minimum(np.abs(cv2.Sobel(grey, cv2.CV_32F, 0, 1)), 200)
         near = solid[(solid[:, 3] > x - 180) & (solid[:, 1] < x + 300)]
@@ -70,7 +70,8 @@ def prepare(level):
     cv2.setNumThreads(2)
     path = HERE / "data" / "small" / f"{level}.npz"
     source = HERE / "data" / f"{level}.npz"
-    if not path.exists() or path.stat().st_mtime < source.stat().st_mtime:
+    rules = [source, HERE / "see.py", HERE / "levels.py"]       # what the labels depend on
+    if not path.exists() or path.stat().st_mtime < max(p.stat().st_mtime for p in rules):
         d = np.load(source)
         pictures, notes, want = d["pictures"], d["notes"], d["want"]
         lv = Level(level)
@@ -92,7 +93,7 @@ def spots(level, each):
     X, Y = [], []
     for i in np.nonzero(~np.isnan(where))[0]:
         lab = truth(lv.boxes, notes[i, 0], where[i]).ravel()
-        n = np.bincount(lab, minlength=14)
+        n = np.bincount(lab, minlength=len(NAMES))
         p = 1 / np.sqrt(n[lab])
         pick = rng.choice(len(lab), each, replace=False, p=p / p.sum())
         small = cv2.resize(pictures[i], (W, H), interpolation=cv2.INTER_AREA)
@@ -107,7 +108,7 @@ def exam(net, x, y):
     q = np.concatenate([net.run(even(x[i:i + 20000]).reshape(-1, x.shape[1] * x.shape[2]))[-1].argmax(1)
                         for i in range(0, len(x), 20000)])
     return " ".join(f"{NAMES[c]} {100 * (q[y == c] == c).mean():.0f}/{100 * (y[q == c] == c).mean() if (q == c).any() else 0:.0f}"
-                    for c in range(14) if (y == c).any())
+                    for c in range(len(NAMES)) if (y == c).any())
 
 
 def main():
@@ -123,9 +124,9 @@ def main():
         sets = dict(zip(levels, pool.map(spots, levels, [a.each] * len(levels))))
     X = np.concatenate([sets[n][0] for n in levels if n not in a.hold])
     Y = np.concatenate([sets[n][1] for n in levels if n not in a.hold])
-    print("training spots", len(X), dict(zip(NAMES, np.bincount(Y, minlength=14).tolist())), flush=True)
+    print("training spots", len(X), dict(zip(NAMES, np.bincount(Y, minlength=len(NAMES)).tolist())), flush=True)
     net, begin, k = Net(), time.time(), 0
-    weight = np.ones(14, np.float32)
+    weight = np.ones(len(NAMES), np.float32)
     rare = np.nonzero(Y > 2)[0]
     while (gone := time.time() - begin) < a.seconds:
         i = np.r_[rng.integers(0, len(X), 440), rng.choice(rare, 72)]

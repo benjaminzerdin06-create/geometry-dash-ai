@@ -3,19 +3,21 @@ import cv2
 import numpy as np
 
 from levels import HAZARD, ORB, PAD, PORTAL, SOLID
-from see import COLS, H, KINDS, PLAYER, ROWS, UNIT, patches, shrink
+from see import COLS, H, KINDS, NAMES, PLAYER, ROWS, UNIT, patches, shrink
 
 CELL = 5                        # units per map square
-HIGH = 160                      # squares above the floor that are remembered (800 units)
+HIGH = 264                      # squares above the floor that are remembered (1320 units)
 SURE = 0.95                     # share of a column that must be solid to move a block off the grid
 LIFTS = np.arange(-15, 16)      # squares that the height may be wrong when it is compared with the map
 EDGES = ((COLS[:-1] + COLS[1:] + 1) / 2 - PLAYER) / UNIT       # the lines between spots, in units from the player
+OF = {kind: [k for k, v in KINDS.items() if v[0] == kind] for kind in (HAZARD, PORTAL, PAD, ORB)}      # the labels of every kind
+GROUPS = [[k for k in OF[PORTAL] if KINDS[k][1] // 10 == g] for g in range(3)]          # portals: way of moving, gravity, size
 R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
 
 def gate(left, cx, cy, action, wide, high):
     """The box of a portal around cx, cy that covers wide x high squares on the map."""
-    w, h = (25, 75) if action >= 10 else (34, 86)       # those for gravity are smaller
+    w, h = ((34, 86), (25, 75), (31, 90))[int(action) // 10]    # way of moving, gravity, size
     if wide > high:                                     # it lies on its side
         w, h = h, w
         if wide * CELL < w - 10:                        # its right part is not in view yet
@@ -29,7 +31,7 @@ class Map:
     def __init__(self, length, store=None):
         """store: arrays to use, when several programs share one map."""
         if store is None:
-            store = (np.zeros((HIGH, int(length // CELL) + 200, 14), np.float32),
+            store = (np.zeros((HIGH, int(length // CELL) + 200, len(NAMES)), np.float32),
                      np.zeros((HIGH, int(length // CELL) + 200), np.float32))
         self.sum, self.seen = store
 
@@ -46,14 +48,15 @@ class Map:
         p = labels of spots at ux, uy. Moves the picture up and down over the map and looks where
         blocks and spikes fall on blocks and spikes. 0 unless another height fits clearly better.
         """
+        here = p[:, 1] + p[:, 2]
+        if here.sum() < 40:                     # hardly anything to compare
+            return 0
         c = (ux // CELL).astype(int)
         a, b = c.min(), c.max() + 1
         seen = self.seen[:, a:b]
         known = np.exp(self.sum[:, a:b] / np.maximum(seen, 1)[..., None])
         known = (known[..., 1] + known[..., 2]) / known.sum(2)
-        here, fit = p[:, 1] + p[:, 2], np.full(len(LIFTS), -1.0)
-        if here.sum() < 40:                     # hardly anything to compare
-            return 0
+        fit = np.full(len(LIFTS), -1.0)
         r0, c = (uy // CELL).astype(int), c - a
         for i, q in enumerate(LIFTS):
             r = r0 + q
@@ -105,12 +108,19 @@ class Map:
 
     def boxes(self, sure=False):
         """The map as hitboxes for the planner. sure = leave out what might be a mistake."""
+        used = np.nonzero(self.seen.any(1))[0]          # most levels stay low: leave out what was never seen
+        high = min((used[-1] // 12 + 2) * 12, HIGH) if len(used) else 24
+        low = Map(0, (self.sum[:high], self.seen[:high]))
+        low.begin = self.begin
+        return low.hitboxes(sure, high)
+
+    def hitboxes(self, sure, high):
         lab, rows = self.labels(), []
         solid = cv2.medianBlur((lab == 1).astype(np.uint8), 3)
         # most blocks fill whole tiles of a 30-unit grid
         n = 30 // CELL
-        big = solid[:HIGH // n * n, :solid.shape[1] // n * n]
-        tiles = big.reshape(HIGH // n, n, -1, n).mean(3)
+        big = solid[:high // n * n, :solid.shape[1] // n * n]
+        tiles = big.reshape(high // n, n, -1, n).mean(3)
         full = (tiles.mean(1) > 0.6) & (tiles[:, :2].mean(1) > 0.4) & (tiles[:, -2:].mean(1) > 0.4)
         cover = np.zeros_like(solid)
         for r in range(len(full)):
@@ -140,16 +150,16 @@ class Map:
                     if e - u >= 3:
                         rows.append([SOLID, (l + u) * CELL, (d + r) * CELL, (l + e) * CELL, (d + r + 1) * CELL, 0, 0])
         votes = self.sum.copy()
-        for kind, first, last, w, h, least in ((HAZARD, 2, 2, 6, 12, 3), (PORTAL, 3, 7, 34, 86, 20),
-                                               (PAD, 8, 10, 25, 5, 6), (ORB, 11, 13, 36, 36, 22)):
-            some = ((lab >= first) & (lab <= last)).astype(np.uint8)
+        for kind, w, h, least in ((HAZARD, 6, 12, 3), (PORTAL, 34, 86, 20), (PAD, 25, 5, 6), (ORB, 36, 36, 22)):
+            names = OF[kind]
+            some = np.isin(lab, names).astype(np.uint8)
             if kind != HAZARD:                          # join the parts of one object
                 some = cv2.morphologyEx(some, cv2.MORPH_CLOSE, np.ones((5, 3), np.uint8))
             n, which, stat, mid = cv2.connectedComponentsWithStats(some, connectivity=8)
             for j, ((l, d, ww, hh, area), (cx, cy)) in enumerate(zip(stat[1:], mid[1:]), 1):
                 if area < least * (2 if sure and kind != PAD else 1) or (sure and kind == HAZARD and min(ww, hh) < 2):
                     continue
-                if kind == HAZARD and d and d + hh < HIGH and min(
+                if kind == HAZARD and d and d + hh < high and min(
                         (lab[d - 1, l:l + ww] == 1).mean(), (lab[d + hh, l:l + ww] == 1).mean()) > 0.6:
                     continue                            # inside a block
                 if kind in (PAD, ORB):                  # several side by side look like one wide thing
@@ -160,21 +170,23 @@ class Map:
                             y, x = np.nonzero(part[:, a:b])
                             if not len(x):
                                 continue
-                            action = KINDS[first + int(votes[d + y, l + a + x].sum(0)[first:last + 1].argmax())][1]
+                            action = KINDS[names[int(votes[d + y, l + a + x].sum(0)[names].argmax())]][1]
                             cx, cy = (l + (a + b) / 2) * CELL, (d + y.mean() + 0.5) * CELL
                             q = cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
                             q = settle(*q) if kind == PAD else q
                             rows.append([kind, *q, action, (q[1] + q[3]) / 2])
                         continue
                 part = which[d:d + hh, l:l + ww] == j
-                here, twin = votes[d:d + hh, l:l + ww][part], None
-                if kind == PORTAL:              # one that changes the way of moving and one for gravity can be in one place
-                    of = np.bincount(lab[d:d + hh, l:l + ww][part], minlength=8)
-                    if min(of[3:6].max(), of[6:8].max()) >= max(0.25 * area, 10):
-                        best = 3 + int(here.sum(0)[3:8].argmax())
-                        other = (3, 6) if best >= 6 else (6, 8)
-                        twin = KINDS[other[0] + int(of[other[0]:other[1]].argmax())][1]
-                action = KINDS[first + int(here.sum(0)[first:last + 1].argmax())][1]
+                here, all_of = votes[d:d + hh, l:l + ww][part], []
+                best = names[int(here.sum(0)[names].argmax())]
+                action = KINDS[best][1]
+                if kind == PORTAL:              # one that changes the way of moving, one for gravity and one for size can be in one place
+                    names_here = np.where(part, lab[d:d + hh, l:l + ww], 0)
+                    of = np.bincount(names_here.ravel(), minlength=len(NAMES))
+                    for group in GROUPS:
+                        other = best if best in group else max(group, key=lambda v: of[v])
+                        if other == best or min(of[other], of[best]) >= max(0.15 * area, 10):
+                            all_of.append(other)
                 if kind == HAZARD and ww * CELL <= 25 and hh * CELL <= 30:      # one spike
                     cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
                     tall = 6 if hh * CELL > 12 else 3
@@ -187,9 +199,18 @@ class Map:
                 else:
                     cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
                     if kind == PORTAL:
-                        for act in (action, twin):
-                            if act is not None:
-                                rows.append([kind, *gate(l * CELL, cx, cy, act, ww, hh), act, cy])
+                        for other in all_of:
+                            a, x, y, w, h, act = l, cx, cy, ww, hh, KINDS[other][1]
+                            if len(all_of) > 1:         # side by side: each has its own place
+                                y1, x1 = np.nonzero(names_here == other)
+                                own = (l + (x1.min() + x1.max() + 1) / 2) * CELL
+                                if abs(own - cx) > 12 and np.ptp(y1) > 9:
+                                    a, x, y = l + x1.min(), own, (d + (y1.min() + y1.max() + 1) / 2) * CELL
+                                    w, h = np.ptp(x1) + 1, np.ptp(y1) + 1
+                            many = max(round(h * CELL / 95), 1) if w * CELL < 70 else 1     # several on top of each other
+                            for i in range(many):
+                                at = y + ((i + 0.5) / many - 0.5) * h * CELL if many > 1 else y
+                                rows.append([kind, *gate(a * CELL, x, at, act, w, h / many), act, at])
                         continue
                     l, r, d, u = cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
                     if kind == PAD:

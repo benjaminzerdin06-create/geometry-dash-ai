@@ -12,13 +12,14 @@ FRAME = 4
 SPEED = 311.58                  # units a second at normal speed
 K = 54.0 / HZ                   # the game's own time unit, per step
 GRAVITY, JUMP = 0.958199, 11.180032
-CUBE, SHIP, BALL = 0, 1, 2
+CUBE, SHIP, BALL, UFO = 0, 1, 2, 3
 # state columns
-Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED = range(12)
-NS = 12
+Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL = range(13)
+NS = 13
 CELL = 30.0
 LATE = 10                       # steps a press may be late without failing
 FRAGILE = 400.0                 # cost of a spot where a small timing error is deadly
+SLIDE = 15.0                    # how close to danger a ship counts as that slides along something
 WOBBLE = 4.0                    # how far off the ship may be when it turns back into a cube
 EDGE = 22                       # steps the cube should be able to stay where it lands
 SPREAD = 3                      # the planner also flies copies this many steps early and late
@@ -47,10 +48,25 @@ def index(boxes, end, begin=0.0):
 
 @njit(cache=True)
 def thrust(v, press):
-    """How much the ship's speed away from the ground changes in one step (measured in the game)."""
+    """How much the ship's speed away from the ground changes in one step."""
+    falling = v < 2 * GRAVITY               # the game calls it that even when it still rises a little
     if press:
-        return (0.495 if v < 0 else 0.405) * K
-    return -0.322 * K
+        return (0.5 if falling else 0.4) * GRAVITY * K
+    return -(0.8 if falling else 1.2) * 0.4 * GRAVITY * K
+
+
+@njit(cache=True)
+def flown(v, press, mode, small):
+    """Speed of a ship or a UFO away from the ground after one step."""
+    light = 0.85 if small else 1.0          # small ones change their speed faster
+    top = 8.0 / light
+    if v > top:                             # thrown by a pad or a ring: nothing holds it back
+        return v - (0.8 if press else 1.2) * 0.4 * GRAVITY * K / light
+    if mode == UFO:
+        v -= (0.8 if v < 2 * GRAVITY else 1.2) * 0.5 * GRAVITY * K / light
+    else:
+        v += thrust(v, press) / light
+    return min(max(v, -0.8 * top), top)
 
 
 @njit(cache=True)
@@ -67,11 +83,13 @@ def step(s, x, press, boxes, lo, hi):
     s[HELD] = 1 if press else 0
     s[FIRED] = min(s[FIRED] + 1, 99)    # steps since a press last did something
     up = -1.0 if s[FLIP] else 1.0
-    mode = int(s[MODE])
+    mode, small = int(s[MODE]), s[SMALL] > 0
+    half, less = (9.0, 0.8) if small else (15.0, 1.0)       # half its size, and how much weaker it jumps
+    tap = mode == UFO and s[FRESH] > 0
     v = s[VY] * up              # speed away from the ground
     if mode == CUBE:
         if s[GROUND] and press:
-            v = JUMP
+            v = JUMP * less
             s[FIRED] = 0
             s[GROUND] = 0
             s[FRESH] = 0
@@ -84,11 +102,14 @@ def step(s, x, press, boxes, lo, hi):
             s[FRESH] = 0
             s[GROUND] = 0
             up = -up
-            v = -JUMP * 0.3
+            v = -JUMP * 0.3 * less
         else:
             v = max(v - GRAVITY * 0.6 * K, -15.0)
     else:
-        v = min(max(v + thrust(v, press), -6.4), 8.0)
+        if tap:                 # a UFO hops wherever it is
+            v = max(v, 6.8 if small else 7.0)
+            s[FIRED] = 0
+        v = flown(v, press, mode, small)
     s[VY] = v * up
     s[Y] += s[VY] * K
     s[GROUND] = 0
@@ -96,77 +117,91 @@ def step(s, x, press, boxes, lo, hi):
     near = 30.0
     y = s[Y]
     # floor and ceiling
-    if y <= s[FLOOR] + 15:
-        y = s[FLOOR] + 15
+    if y <= s[FLOOR] + half:
+        y = s[FLOOR] + half
         if s[FLIP] and mode == CUBE:
             return 0.0
         if s[VY] < 0:
             s[VY] = 0
         s[GROUND] = 0 if s[FLIP] else 1
-    if y >= s[CEIL] - 15:
-        y = s[CEIL] - 15
+    if y >= s[CEIL] - half:
+        y = s[CEIL] - half
         if s[VY] > 0:
             s[VY] = 0
         s[GROUND] = 1 if s[FLIP] else 0
     if y > 2000:
         return 0.0
 
-    if mode == SHIP:
-        near = min(near, max(min(y - 15 - s[FLOOR], s[CEIL] - 15 - y), 0.5))
+    under, over = s[FLOOR], s[CEIL]
     c = int(x // CELL)
     if c < 0 or c >= len(lo):
         s[Y] = y
+        if tap:
+            s[FRESH] = 0
         return near
+    if mode == SHIP:            # what is right below and above it: a ship can slide along that
+        for i in range(lo[c], hi[c]):
+            if boxes[i, 0] == 0 and boxes[i, 1] < x + half and boxes[i, 3] > x - half:
+                if boxes[i, 4] <= y:
+                    under = max(under, boxes[i, 4])
+                elif boxes[i, 2] >= y:
+                    over = min(over, boxes[i, 2])
+        gap = min(y - half - under, over - half - y)
+        near = min(near, SLIDE if gap < 1 else max(gap, 0.5))
     for i in range(lo[c], hi[c]):
         l, b, r, t = boxes[i, 1], boxes[i, 2], boxes[i, 3], boxes[i, 4]
         kind = int(boxes[i, 0])
         if kind == 1:           # hazard: any touch kills
-            gx = max(l - (x + 15), (x - 15) - r)
-            gy = max(b - (y + 15), (y - 15) - t)
+            gx = max(l - (x + half), (x - half) - r)
+            gy = max(b - (y + half), (y - half) - t)
             gap = max(gx, gy)
             if gap <= 0:
                 return 0.0
             near = min(near, gap)
             continue
-        if kind == 0 and mode == SHIP and l < x + 50 and r > x - 15:
-            near = min(near, max(max(b - (y + 15), (y - 15) - t), 0.5))   # keep off walls
-        if x + 15 <= l or x - 15 >= r or y + 15 < b or y - 15 > t:
+        if kind == 0 and mode == SHIP and x + half <= l < x + 50 and t > under + 1 and b < over - 1:
+            near = min(near, max(max(b - (y + half), (y - half) - t), 0.5))   # keep off the fronts of walls
+        if x + half <= l or x - half >= r or y + half < b or y - half > t:
             continue
         if kind == 0:           # solid: land on it, or crash into its side
-            slack = 10.0
-            top = y - 15 >= t - slack and s[VY] <= 0
-            bottom = y + 15 <= b + slack and s[VY] >= 0
+            slack, core = 10.0, 0.3 * half
+            top = y - half >= t - slack and s[VY] <= 0
+            bottom = y + half <= b + slack and s[VY] >= 0
             if top and (mode != CUBE or not s[FLIP]):
-                y = t + 15
+                y = t + half
                 s[VY] = 0
                 if not s[FLIP]:
                     s[GROUND] = 1
             elif bottom and (mode != CUBE or s[FLIP]):
-                y = b - 15
+                y = b - half
                 s[VY] = 0
                 if s[FLIP]:
                     s[GROUND] = 1
-            elif x + 4.5 > l and x - 4.5 < r and y + 4.5 > b and y - 4.5 < t:
+            elif x + core > l and x - core < r and y + core > b and y - core < t:
                 return 0.0
         elif kind == 2:
             if s[USED] == i:
                 continue
             s[USED] = i
             act = int(boxes[i, 5])
-            if act >= 10:
+            if act >= 20:
+                s[SMALL] = 1.0 if act == 21 else 0.0
+                small = act == 21
+                half, less = (9.0, 0.8) if small else (15.0, 1.0)
+            elif act >= 10:
                 flip = 1.0 if act == 11 else 0.0
                 if flip != s[FLIP]:
                     s[FLIP] = flip
                     s[VY] *= 0.5
             elif act != mode:
-                if act == SHIP or mode == SHIP:
+                if act == SHIP or mode == SHIP or act == UFO or mode == UFO:
                     s[VY] *= 0.5        # the ball's portal keeps the full speed
                 s[MODE] = act
                 mode = act
                 if act == CUBE:
                     s[FLOOR], s[CEIL] = 0, 1e9
                 else:
-                    tall = 300.0 if act == SHIP else 240.0
+                    tall = 240.0 if act == BALL else 300.0
                     base = np.floor((boxes[i, 6] - tall / 2) / 30.0) * 30.0
                     s[FLOOR] = max(0.0, base)
                     s[CEIL] = s[FLOOR] + tall
@@ -180,18 +215,21 @@ def step(s, x, press, boxes, lo, hi):
             s[GROUND] = 0
             up = -1.0 if s[FLIP] else 1.0
             act = int(boxes[i, 5])
-            scale = 0.7 if mode == BALL else 1.0
+            scale = 0.7 * less if mode == BALL else less
             if act == 2:
                 s[FLIP] = 0.0 if s[FLIP] else 1.0
                 if kind == 4:       # pushed towards the new ground
-                    s[VY] = up * JUMP * (0.3 if mode == BALL else 0.8)
+                    s[VY] = up * JUMP * (0.3 if mode == BALL else 0.8) * less
                 else:
                     s[VY] = up * 12.0 * scale
             elif kind == 3:
-                s[VY] = up * (16.0 if act == 0 else 10.4) * (0.6 if mode == BALL else 1.0)
+                s[VY] = up * (16.0 if act == 0 else 10.4) * (0.6 if mode == BALL else 1.0) * less
             else:
-                s[VY] = up * JUMP * (1.0 if act == 0 else 0.72) * scale
+                pink = 0.37 if mode == SHIP else 0.42 if mode == UFO else 0.72
+                s[VY] = up * JUMP * (1.0 if act == 0 else pink) * scale
     s[Y] = y
+    if tap:                     # a press works once: as a hop, or for a ring
+        s[FRESH] = 0
     return near
 
 
@@ -221,7 +259,7 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle, weight=1.0, ro
             first = trio[0]
             if not press and first[HELD] and first[SINCE] > -12:
                 total += 20.0 * (12 + first[SINCE]) / 12 + 5    # very short tap
-            if press and not first[HELD] and s[MODE] != SHIP and s[GROUND]:
+            if press and not first[HELD] and (s[MODE] == CUBE or s[MODE] == BALL) and s[GROUND]:
                 late = s.copy()         # would a slightly late press still work?
                 for k in range(LATE):
                     if step(late, x0 + (k + 1) * SPEED / HZ, 0, boxes, lo, hi) <= 0 or not late[GROUND]:
@@ -246,7 +284,7 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle, weight=1.0, ro
                     total += 6.0 * (10 + s[SINCE])      # better to press well before an orb
                 if s[MODE] == SHIP:
                     total += 0.25 * s[VY] ** 2          # gentle flight leaves room to correct
-                if s[MODE] != SHIP and s[GROUND] and not was:
+                if (s[MODE] == CUBE or s[MODE] == BALL) and s[GROUND] and not was:
                     edge = s.copy()                     # landing on the last bit of a block: risky
                     for j in range(EDGE):
                         if step(edge, x + (j + 1) * SPEED / HZ, 0, boxes, lo, hi) <= 0 or not edge[GROUND]:
@@ -325,7 +363,7 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=
         trio, past, score, parent = trio[order], past[order], score[order], parent[order]
         new = trio[:, 1]
         key = np.column_stack([np.round(new[:, Y] * 1.0), np.round(new[:, VY] * 2),
-                               new[:, [MODE, FLIP, GROUND, HELD, FRESH]],
+                               new[:, MODE] + 4 * new[:, SMALL], new[:, [FLIP, GROUND, HELD, FRESH]],
                                past, np.clip(new[:, SINCE], -12, 14) // 4 + 3,
                                np.minimum(new[:, FIRED], 12) // 4,
                                # where the early and late copies are matters too
@@ -368,18 +406,18 @@ def steer(y, vy, want_y, want_vy, flip):
 
 
 @njit(cache=True)
-def glide(y, v, flip, buttons):
+def glide(y, v, flip, buttons, small=0.0):
     """Height and speed of a ship after one step for every one of these buttons."""
     up = -1.0 if flip else 1.0
     v *= up
     for b in buttons:
-        v = min(max(v + thrust(v, b), -6.4), 8.0)
+        v = flown(v, b, SHIP, small > 0)
         y += v * up * K
     return y, v * up
 
 
 @njit(cache=True)
-def retrace(ks, ys, mode, flip, keys, boxes, lo, hi):
+def retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small=0.0):
     """How far heights ys, seen at steps ks, are from the best flight of a player that moves this way.
 
     keys = the button for every step after ks[0]. Returns the average error and the state at the end.
@@ -390,7 +428,7 @@ def retrace(ks, ys, mode, flip, keys, boxes, lo, hi):
         for i in range(-many, many + 1):
             s = np.zeros(NS)
             s[Y], s[VY], s[MODE], s[FLIP] = ys[0], middle + i * wide, mode, flip
-            s[CEIL], s[USED], s[SINCE], s[HELD] = 1e9, -1, 99, keys[0]
+            s[CEIL], s[USED], s[SINCE], s[HELD], s[SMALL] = 1e9, -1, 99, keys[0], small
             off, j = 0.0, 1
             for k in range(int(ks[0]), int(ks[-1])):
                 if step(s, (k + 1) * SPEED / HZ, int(keys[k - int(ks[0])]), boxes, lo, hi) <= 0:
@@ -406,7 +444,7 @@ def retrace(ks, ys, mode, flip, keys, boxes, lo, hi):
 
 
 @njit(cache=True)
-def chase(ks, ys, flip):
+def chase(ks, ys, flip, small=0.0):
     """How far a ship stays from heights ys, seen at steps ks, when it follows them as well as it can."""
     best = 1e9
     for first in range(-6, 9, 2):
@@ -416,7 +454,7 @@ def chase(ks, ys, flip):
                 j += 1
             want = (ys[j] - ys[j - 1]) / (ks[j] - ks[j - 1])
             to = ys[j - 1] + want * (k - ks[j - 1])
-            y, v = glide(y, v, flip, np.array([steer(y, v, to, want / K, flip)]))
+            y, v = glide(y, v, flip, np.array([steer(y, v, to, want / K, flip)]), small)
             if ks[j] == k + 1:
                 off += (y - ys[j]) ** 2
         best = min(best, np.sqrt(off / (len(ks) - 1)))
@@ -475,7 +513,7 @@ def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
 
 
 def trace(boxes, end, presses):
-    """The planned path: x, y, button, vertical speed, mode, floor, upside down for every step."""
+    """The planned path: x, y, button, vertical speed, mode, floor, upside down, small for every step."""
     lo, hi = index(boxes, end)
     s, x, out = start_state(), 0.0, []
     for k in range(len(presses) * FRAME):
@@ -483,7 +521,7 @@ def trace(boxes, end, presses):
         x += SPEED / HZ
         if step(s, x, p, boxes, lo, hi) <= 0:
             return np.array(out)
-        out.append((x, s[Y], p, s[VY], s[MODE], s[FLOOR], s[FLIP]))
+        out.append((x, s[Y], p, s[VY], s[MODE], s[FLOOR], s[FLIP], s[SMALL]))
     return np.array(out)
 
 

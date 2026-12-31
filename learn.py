@@ -14,7 +14,7 @@ import numpy as np
 from levels import HAZARD, PAD, PORTAL, SOLID, Level
 from look import AHEAD, EVERY, decide_seen
 from memory import seat, settle
-from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, plan, start_state, step
+from sim import BALL, FLIP, FRAME, HZ, MODE, SHIP, SMALL, SPEED, VY, Y, index, plan, start_state, step
 
 BACK = 200.0                    # units before a crash where planning starts again
 MOST = 6.0, 3.0, 1.5, 0.0       # how much bigger than it looks a spike may get by crashing into it
@@ -31,14 +31,14 @@ class Experience:
         self.boxes, self.sure = boxes, sure
         self.rng = np.random.default_rng(0)
         self.deaths = []                    # x, y of every crash
-        self.safe = np.zeros((0, 2))        # x, y passed alive
+        self.safe = np.zeros((0, 3))        # x, y passed alive, and half the player's size there
         self.maybe = []                     # x, y, attempt of every unexpected throw
         self.most = MOST[0]                 # less when there would be no way through
         self.pads = []                      # jump pads it noticed because it was thrown up
         self.floors = []                    # left, right, top of blocks it noticed because it stood on them
         self.portals = []                   # portals it noticed because it moved differently
         self.turns = []                     # x, y, action, attempt of every time that this happened
-        self.stood = []                     # x, y in this attempt where it stood on nothing
+        self.stood = []                     # x, y in this attempt where it stood on nothing, half its size
         self.halls = []                     # x, mode, floor: how high the floor of a ship or ball part really is
 
     def doubt(self, boxes, x, share):
@@ -50,7 +50,7 @@ class Experience:
         """The map with everything the attempts have proved wrong taken out, and crashes added."""
         out, there = boxes, boxes[boxes[:, 0] == SOLID]
         floors = [[SOLID, l, top - 14, r, top, 0, top - 7] for l, r, top in
-                  self.floors + [(x // 30 * 30, x // 30 * 30 + 30, y - 15) for x, y in self.stood]
+                  self.floors + [(x // 30 * 30, x // 30 * 30 + 30, y - half) for x, y, half in self.stood]
                   if not ((abs(there[:, 4] - top) < 6) & (there[:, 1] < r - 5) & (there[:, 3] > l + 5)).any()]
         gates = [p for p in self.portals if not ((out[:, 0] == PORTAL) & (out[:, 5] == p[5]) & (abs(out[:, 1] - p[1]) < 60)
                                                  & (abs(out[:, 2] - p[2]) < 60)).any()]
@@ -61,9 +61,9 @@ class Experience:
             i = (out[:, 0] == PORTAL) & (out[:, 5] == mode) & (out[:, 1] > x - 75) & (out[:, 1] < x + 45)
             if i.any():
                 out = out.copy()
-                out[i, 6] = floor + (150 if mode == SHIP else 120) + 15
+                out[i, 6] = floor + (120 if mode == BALL else 150) + 15
         if len(self.safe):
-            sx, sy = self.safe.T
+            sx, sy, sh = self.safe.T
             keep, out = np.ones(len(out), bool), out.copy()
             for i, b in enumerate(out):
                 if b[0] > SOLID and b[0] != HAZARD:
@@ -71,17 +71,17 @@ class Experience:
                 a, z = np.searchsorted(sx, (b[1] - 15, b[3] + 15))
                 if a == z:
                     continue
-                x, y = sx[a:z], sy[a:z]
-                r = 9.0 if b[0] == HAZARD else 4.0     # touching a spike kills; a block only from inside
+                x, y, half = sx[a:z], sy[a:z], sh[a:z]
+                r = half * (0.6 if b[0] == HAZARD else 0.27)     # touching a spike kills; a block only from inside
                 side = r if b[0] == HAZARD else -2.0   # dropping off the end of a platform is not going through it
                 inside = (x + side > b[1]) & (x - side < b[3]) & (y + r > b[2]) & (y - r < b[4])
                 # a block stays if the player stood on it, or hung under it, more often than it was inside
-                on = (np.minimum(abs(y - 15 - b[4]), abs(y + 15 - b[2])) < 3).sum() if b[0] == SOLID else 0
+                on = (np.minimum(abs(y - half - b[4]), abs(y + half - b[2])) < 3).sum() if b[0] == SOLID else 0
                 keep[i] = inside.sum() <= on
                 if keep[i] and b[0] == HAZARD:          # passed closely: it cannot reach into where the player was
-                    for px, py in zip(x, y):
+                    for px, py, e in zip(x, y, half - 2):
                         l, d, r1, u = out[i, 1:5]
-                        into = np.array([px + 13 - l, py + 13 - d, r1 - px + 13, u - py + 13])
+                        into = np.array([px + e - l, py + e - d, r1 - px + e, u - py + e])
                         if into.min() > 0:
                             j = int(into.argmin())
                             if into[j] < 5:
@@ -129,12 +129,12 @@ class Experience:
             out = out[np.argsort(out[:, 1], kind="stable")]
         return out
 
-    def passed(self, b, r=14.0):
+    def passed(self, b):
         """True if an attempt went through this box alive."""
         if not len(self.safe):
             return False
-        a, z = np.searchsorted(self.safe[:, 0], (b[1] - r, b[3] + r))
-        y = self.safe[a:z, 1]
+        a, z = np.searchsorted(self.safe[:, 0], (b[1] - 14, b[3] + 14))
+        y, r = self.safe[a:z, 1], self.safe[a:z, 2] - 1
         return bool(((y + r > b[2]) & (y - r < b[4])).any())
 
     def puzzling(self, boxes, x, y):
@@ -151,7 +151,7 @@ class Experience:
                 return False
         return True
 
-    def bounce(self, x, y, speed, flipped, falls=False, boxes=None):
+    def bounce(self, x, y, speed, flipped, falls=False, boxes=None, half=15.0):
         """Thrown up at x, y without pressing: there must be a jump pad here.
 
         falls = it came down onto the pad; boxes = the map, to see what the pad could lie on.
@@ -164,10 +164,10 @@ class Experience:
         self.maybe.append((x, y, len(self.deaths)))
         if not any(q[2] != len(self.deaths) for q in before):
             return
-        edge = y + 15 if flipped else y - 15
+        edge = y + half if flipped else y - half
         # the player's front touches a pad half a block before the player's middle gets there, but
         # when it falls onto one, the pad is somewhere below it, on a tile with something to lie on
-        left = x + 14.5
+        left = x + half - 0.5
         if falls:
             tiles = sorted({x // 30, (x - 14) // 30, (x + 14) // 30}, key=lambda q: abs(q * 30 + 15 - x))
             if boxes is not None and edge > 8:
@@ -190,7 +190,7 @@ class Experience:
         last = the last portal it knows about. Often there are two in the same place.
         """
         self.turns.append((x, y, action, len(self.deaths)))
-        if last is not None and -40 < x - last[1] < 300 and (last[5] >= 10) != (action >= 10):
+        if last is not None and -40 < x - last[1] < 300 and last[5] // 10 != action // 10:
             gate = [PORTAL, *last[1:5], action, last[6]]
         elif any(abs(t[0] - x) < 60 and abs(t[1] - y) < 60 and t[2] == action and t[3] != len(self.deaths) for t in self.turns):
             gate = [PORTAL, x - 17, y - 43, x + 17, y + 43, action, y]      # it happened here before
@@ -200,9 +200,9 @@ class Experience:
             self.portals.append([float(v) for v in gate])
 
     def add(self, path, crashed):
-        """path: x, y of every step of an attempt."""
+        """path: x, y and half the player's size for every step of an attempt."""
         path = np.asarray(path)
-        for x, y in self.stood:                 # how far did it stand there?
+        for x, y, half in self.stood:                 # how far did it stand there?
             flat = abs(path[:, 1] - y) < 2.5
             i = a = z = int(np.argmin(abs(path[:, 0] - x)))
             while a > 0 and flat[a - 1]:
@@ -211,8 +211,8 @@ class Experience:
                 z += 1
             l = (path[a, 0] + 15) // 30 * 30
             r = max(round((path[z, 0] - 15) / 30) * 30, l + 30)
-            if flat[i] and not any(abs(f[2] + 15 - y) < 6 and f[0] < r and f[1] > l for f in self.floors):
-                self.floors.append((l, r, y - 15))
+            if flat[i] and not any(abs(f[2] + half - y) < 6 and f[0] < r and f[1] > l for f in self.floors):
+                self.floors.append((l, r, y - half))
         self.stood = []
         good = path[path[:, 0] < path[-1, 0] - 30] if crashed else path
         self.safe = np.vstack([self.safe, good])
@@ -257,9 +257,9 @@ def train(true, end, exp, attempts=100, seconds=50, say=print, keep=200):
                     before, speed, flip = s[Y], s[VY], s[FLIP]
                     if step(s, x, int(b), true, lo, hi) <= 0:
                         alive = False
-                        path.append((x, before))
+                        path.append((x, before, 9.0 if s[SMALL] else 15.0))
                         break
-                    path.append((x, s[Y]))
+                    path.append((x, s[Y], 9.0 if s[SMALL] else 15.0))
                     up = -1 if flip else 1
                     if not b and s[MODE] != SHIP and flip == s[FLIP] and up * (s[VY] - speed) > 5 and up * s[VY] > 8:
                         exp.bounce(x, s[Y], up * s[VY], flip)

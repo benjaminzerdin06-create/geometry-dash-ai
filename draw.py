@@ -24,6 +24,7 @@ ART = GAME / "Resources"
 LOOKS = {1: "square_01", 2: "square_02", 3: "square_03", 4: "square_04", 5: "square_05", 6: "square_06", 7: "square_07",
          8: "spike_01", 39: "spike_02", 103: "spike_03", 9: "pit_01", 61: "pit_04", 10: "portal_01", 11: "portal_02",
          12: "portal_03", 13: "portal_04", 45: "portal_05", 46: "portal_06", 47: "portal_07",
+         99: "portal_08", 101: "portal_09", 111: "portal_10",
          35: "bump_01", 140: "bump_03", 67: "gravbump_01", 36: "ring_01", 141: "ring_03", 84: "gravring_01",
          40: "plank_01", 62: "square_b_01", 65: "square_b_04", 66: "square_b_05", 68: "square_b_06",
          69: "square_f_01", 70: "square_f_02", 71: "square_f_03", 72: "square_f_05", 73: "square_c_05", 74: "square_f_06",
@@ -124,23 +125,30 @@ def additions(rng, known, x, up):
                        for n in (near, np.array(boxes).reshape(-1, near.shape[1])))
     for _ in range(rng.integers(1, 9)):
         what = rng.random()
-        if what < 0.5:                          # a pad on a block or on the floor, sometimes several in a row
+        if what < 0.4:                          # a pad on a block or on the floor, sometimes several in a row
             kind = int(rng.choice([35, 140, 140, 67]))
             sx, top = ground[rng.integers(len(ground))]
             places = [(sx + 30 * k, top + OBJECTS[kind][2] / 2, 0) for k in range(rng.integers(1, 4) if rng.random() < 0.2 else 1)]
         else:
-            kind = int(rng.choice([36, 141, 84] if what < 0.75 else [k for k in (10, 11, 12, 13, 47) if k in OBJECTS]))
-            flat = 90 if what >= 0.75 and rng.random() < 0.4 else 0
+            kind = int(rng.choice([36, 141, 84] if what < 0.6 else [k for k in (10, 11, 12, 13, 47, 99, 101, 111, 111) if k in OBJECTS]))
+            flat = 90 if what >= 0.6 and rng.random() < 0.3 else 0
             places = [(x + rng.uniform(-60, 330), up + rng.uniform(20, 270), flat)]
         for ox, oy, turn in places:
             _, w, h = OBJECTS[kind][:3]
             w, h = (h, w) if turn else (w, h)
             l, d, r, u = ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2
-            if free(l, d + 0.5, r, u + 12, 0 if what < 0.5 else 4):
-                items.append((ox, oy, kind, False, False, turn, 1.0))
-                part = np.zeros(near.shape[1])
-                part[:6] = OBJECTS[kind][0], l, d, r, u, OBJECTS[kind][4]
-                boxes.append(part)
+            if free(l, d + 0.5, r, u + 12, 0 if what < 0.4 else 4):
+                two = [kind]
+                if what >= 0.6 and not turn and rng.random() < 0.4:     # levels often put two portals in one place
+                    two.append(int(rng.choice([k for k in (10, 11, 12, 13, 47, 99, 101, 111) if OBJECTS[k][4] // 10 != OBJECTS[kind][4] // 10])))
+                for k in two:
+                    shift = 0 if k == kind else int(rng.integers(-3, 4)) * 5
+                    _, w, h = OBJECTS[k][:3]
+                    w, h = (h, w) if turn else (w, h)
+                    items.append((ox + shift, oy, k, False, False, turn, 1.0))
+                    part = np.zeros(near.shape[1])
+                    part[:7] = OBJECTS[k][0], ox + shift - w / 2, oy - h / 2, ox + shift + w / 2, oy + h / 2, OBJECTS[k][4], oy
+                    boxes.append(part)
     return items, boxes
 
 
@@ -246,7 +254,7 @@ class Scene:
         i = np.searchsorted(self.strange, x - left)
         return i == len(self.strange) or self.strange[i] > x + right
 
-    def picture(self, x, floor, rng, row=None, mask=None, saws=(), more=()):
+    def picture(self, x, floor, rng, row=None, mask=None, saws=(), more=(), small=False):
         """The 640 x 360 picture with the player at x and the floor at a row of the full-size picture.
 
         row = the player's row, for a series of pictures: give each one a new rng with the same seed.
@@ -332,7 +340,7 @@ class Scene:
             canvas[top:top + 1] = 255
         if row is None and rng.random() < 0.5:
             self.trail(canvas, rng)
-        self.player(canvas, rng, row)
+        self.player(canvas, rng, row, small or row is None and rng.random() < 0.2)
         if row is not None:
             rng = np.random.default_rng(int(x * 10))    # sparks do not stand still
         # what follows the player and bursts around it is not part of the level
@@ -369,10 +377,10 @@ class Scene:
         canvas += (dark - canvas) * light
 
     @staticmethod
-    def player(canvas, rng, row=None):
+    def player(canvas, rng, row=None, small=False):
         """Something square and colourful where the player would be."""
         r, size, turn = rng.uniform(40, 320), rng.uniform(14, 17), rng.uniform(0, 90)
-        r = r if row is None else row / 2
+        r, size = r if row is None else row / 2, size * 0.6 if small else size
         for share, ink in ((1.0, np.zeros(3)), (0.88, colour(rng, 0.7)), (0.5, np.zeros(3)), (0.35, colour(rng, 0.7))):
             corners = cv2.boxPoints(((ME, r), (2 * size * share, 2 * size * share), turn))
             cv2.fillPoly(canvas, [np.int32(np.round(corners))], (ink * 255).tolist())
@@ -410,9 +418,9 @@ def some(job):
                 part = np.zeros((1, known.shape[1]))
                 part[0, :5] = HAZARD, sx - 0.65 * wide, sy - 0.65 * wide, sx + 0.65 * wide, sy + 0.65 * wide
                 known = np.vstack([known, part])
-            if rng.random() < 0.6:
-                more, boxes = additions(rng, known, x, up)
-                known = np.vstack([known, *boxes])
+        if rng.random() < (0.6 if mask else 0.35):
+            more, boxes = additions(rng, known, x, up)
+            known = np.vstack([known, *boxes])
         out.append((ready(scene.picture(x, floor, rng, mask=mask, saws=saws, more=more)), truth(known, x, floor)))
     return out
 

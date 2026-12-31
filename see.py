@@ -8,10 +8,12 @@ import cv2
 import numpy as np
 
 NAMES = ["empty", "solid", "hazard", "cube portal", "ship portal", "ball portal", "normal gravity",
-         "flipped gravity", "yellow pad", "pink pad", "blue pad", "yellow orb", "pink orb", "blue orb"]
+         "flipped gravity", "yellow pad", "pink pad", "blue pad", "yellow orb", "pink orb", "blue orb",
+         "UFO portal", "normal size", "small size"]
 # label -> (what it is for the planner, its action)
 KINDS = {1: (0, 0), 2: (1, 0), 3: (2, 0), 4: (2, 1), 5: (2, 2), 6: (2, 10), 7: (2, 11),
-         8: (3, 0), 9: (3, 1), 10: (3, 2), 11: (4, 0), 12: (4, 1), 13: (4, 2)}
+         8: (3, 0), 9: (3, 1), 10: (3, 2), 11: (4, 0), 12: (4, 1), 13: (4, 2),
+         14: (2, 3), 15: (2, 20), 16: (2, 21)}
 LABEL = {v: k for k, v in KINDS.items()}
 W, H = 228, 128                 # size the picture is shrunk to: one pixel is 2.5 units
 UNIT = W * 2.25 / 1280          # pixels per game unit in the small picture
@@ -44,10 +46,11 @@ def truth(boxes, x, floor):
                 l, r, d, u = l - 3, r + 3, d - 2, u + 2
             elif kind == 3:
                 l, r, d, u = l - 2, r + 2, d - 4, u + 4
-            elif kind == 2:                         # two portals in one place: mark half of it for each
-                other = near[(near[:, 0] == 2) & ((near[:, 5] >= 10) != (b[5] >= 10))]
-                if ((abs(other[:, 1] - l) < 20) & (abs(other[:, 2] - d) < 25)).any():
-                    l, d, r, u = (l, d, r, (d + u) / 2) if b[5] >= 10 else (l, (d + u) / 2, r, u)
+            elif kind == 2:                         # several portals in one place: mark a part of it for each
+                here = near[(near[:, 0] == 2) & (abs(near[:, 1] - l) < 20) & (abs(near[:, 2] - d) < 25), 5] // 10
+                order = [g for g in (0, 2, 1) if g in here]     # from the top: way of moving, size, gravity
+                i, tall = order.index(b[5] // 10), (u - d) / len(order)
+                d, u = u - (i + 1) * tall, u - i * tall
             out[np.ix_((uy > d) & (uy < u), (ux > l) & (ux < r))] = LABEL[kind, int(b[5])]
     out[uy < 0] = 1                                 # below the floor
     return out
@@ -78,7 +81,7 @@ def patches(small, rows, cols):
 class Net:
     """Two hidden layers, trained with Adam."""
 
-    def __init__(self, sizes=(1230, 96, 48, 14), seed=0):
+    def __init__(self, sizes=(1230, 96, 48, len(NAMES)), seed=0):
         rng = np.random.default_rng(seed)
         self.w = [rng.normal(0, np.sqrt(2 / a), (a, b)).astype(np.float32) for a, b in zip(sizes, sizes[1:])]
         self.b = [np.zeros(b, np.float32) for b in sizes[1:]]

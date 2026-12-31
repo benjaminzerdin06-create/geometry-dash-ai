@@ -16,7 +16,7 @@ import cv2
 import numpy as np
 
 from turn import ME
-from sim import FLOOR, HZ, MODE, SHIP, SPEED, Y, index, start_state, step
+from sim import CUBE, BALL, FLOOR, HZ, MODE, SMALL, SPEED, Y, index, start_state, step
 
 REST = 514.7                    # the floor's row when the camera is down
 TOP, BOTTOM = 200, 450          # rows between which the camera keeps a cube (measured in recordings)
@@ -34,12 +34,12 @@ class Camera:
         self.floor = REST
 
     def move(self, s):
-        if s[MODE] == 0:
+        if s[MODE] == CUBE:
             row = self.floor - s[Y] * 2.25
             want = max(self.floor + max(TOP - row, 0) - max(row - BOTTOM, 0), REST)
             self.floor += (want - self.floor) / 10
         else:
-            want = (697.5 if s[MODE] == SHIP else 628) + s[FLOOR] * 2.25
+            want = (628 if s[MODE] == BALL else 697.5) + s[FLOOR] * 2.25
             self.floor += (want - self.floor) / 10
 
 
@@ -88,7 +88,7 @@ def game(name, number, seed, log):
         k = (int(n[COUNT]) + 1) % 2
         row = camera.floor - s[Y] * 2.25
         # a crashed player is gone: draw it off the screen
-        pic = scene.picture(x, camera.floor, np.random.default_rng(colours), row=row if alive else -400)
+        pic = scene.picture(x, camera.floor, np.random.default_rng(colours), row=row if alive else -400, small=s[SMALL] > 0)
         board.pic[k], n[COL] = turned(pic, side, row if alive else -400)
         n[T], n[ROW], n[TRUE_X] = t, row + rng.normal(0, 1.0) if alive and 20 < row < 700 else np.nan, x
         n[COUNT] += 1
@@ -114,7 +114,7 @@ def game(name, number, seed, log):
             part = min((t - turn) / TURN, 1.0)
             side = was + (goal - was) * (2 * part ** 2 if part < 0.5 else 1 - 2 * (1 - part) ** 2)
             show(k * SPEED / HZ, camera, s, t, colours, side)
-            truth.append((n[DEATHS], t, k * SPEED / HZ, camera.floor, s[Y], s[MODE], side))
+            truth.append((n[DEATHS], t, k * SPEED / HZ, camera.floor, s[Y], s[MODE], side, s[SMALL]))
         x = k * SPEED / HZ
         n[BEST] = max(n[BEST], x)
         if alive:

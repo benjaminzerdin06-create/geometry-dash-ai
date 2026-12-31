@@ -110,7 +110,8 @@ class Camera:
             self.correct(half, soft)
             self.base = self.floor
         # on foot the camera follows the player down until it rests, so who stands there is on the ground
-        if me is None or abs(me[0] - (REST - 15 * 2.25)) > 3:
+        half = 9 if me is not None and me[1] < 12 else 15       # a small one is lower
+        if me is None or abs(me[0] - (REST - half * 2.25)) > 3:
             self.stood = None
         elif self.stood is None or x < self.stood:
             self.stood = x

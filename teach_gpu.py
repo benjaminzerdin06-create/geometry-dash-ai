@@ -32,13 +32,13 @@ def block(a, b, stride=1):
 class Eyes(nn.Module):
     """Looks at the picture at four sizes, and puts what it finds together again."""
 
-    def __init__(self, n=32):
+    def __init__(self, n=32, kinds=len(NAMES)):
         super().__init__()
         self.n = n
         self.a, self.b = block(3, n, 2), block(n, 2 * n, 2)
         self.c, self.d = block(2 * n, 4 * n, 2), block(4 * n, 6 * n, 2)
         self.up1, self.up2 = block(10 * n, 4 * n), block(6 * n, 3 * n)
-        self.out = nn.Conv2d(3 * n, 14, 1)
+        self.out = nn.Conv2d(3 * n, kinds, 1)
 
     def forward(self, x):
         """x: pictures as (many, 3, rows, columns), 0 to 1."""
@@ -57,19 +57,22 @@ class Seer:
 
     def __init__(self, path):
         d = torch.load(path, map_location="cpu", weights_only=True)
-        self.net = Eyes(d["size"])
+        kinds = len(d["net"]["out.bias"])
+        self.more = len(NAMES) - kinds          # labels that older eyes have not learned
+        self.net = Eyes(d["size"], kinds)
         self.net.load_state_dict(d["net"])
         self.net = self.net.cuda().half().eval().to(memory_format=torch.channels_last)
         self.scan(np.zeros((360, 640, 3), np.uint8))
 
     @torch.inference_mode()
     def scan(self, picture):
-        """How likely every label is at every spot of a picture: (spots, 14), as logarithms."""
+        """How likely every label is at every spot of a picture: (spots, labels), as logarithms."""
         x = torch.from_numpy(ready(picture).copy()).cuda()[None].permute(0, 3, 1, 2)
         x = (x.float() / 255).contiguous(memory_format=torch.channels_last)
         with torch.autocast("cuda", dtype=torch.float16):
             z = self.net(x)[0]
-        return z.float().flatten(1).T.log_softmax(1).cpu().numpy()
+        p = z.float().flatten(1).T.log_softmax(1)
+        return (F.pad(p, (0, self.more), value=-20.0) if self.more else p).cpu().numpy()
 
 
 def fetch(path):
@@ -113,7 +116,7 @@ def exam(net, x, y):
 def score(q, y):
     """For every kind: how much of it was found, and how much of what was found is right."""
     return " ".join(f"{NAMES[c]} {100 * (q[y == c] == c).mean():.0f}/{100 * (y[q == c] == c).mean() if (q == c).any() else 0:.0f}"
-                    for c in range(14) if (y == c).sum() > 20)
+                    for c in range(len(NAMES)) if (y == c).sum() > 20)
 
 
 def main():
@@ -148,7 +151,7 @@ def main():
     for name, many, odd in (("drawn", a.drawn, 0.0), ("disguised", a.disguised, 1.0)):
         if not many:
             continue
-        kept = HERE / "data" / "small" / f"{name}_{many}_{'_'.join(map(str, sorted(a.hold)))}.npz"
+        kept = HERE / "data" / "small" / f"{name}_{many}_{len(NAMES)}_{'_'.join(map(str, sorted(a.hold)))}.npz"
         if not kept.exists():
             np.savez(kept, **dict(zip("xy", draw.many(draw.layouts(a.hold), many, disguised=odd))))
         x, y = fetch(kept)
@@ -156,7 +159,7 @@ def main():
         print(f"{len(x)} {name} pictures ready after {time.time() - begin:.0f} s", flush=True)
     if extra:
         sizes, share = np.append(sizes, extra), np.append(share * (1 - a.mix), a.mix * np.array(extra) / sum(extra))
-    count = sum(torch.bincount(y.flatten().long(), minlength=14).double() for y in Y)
+    count = sum(torch.bincount(y.flatten().long(), minlength=len(NAMES)).double() for y in Y)
     weight = (count.sum() / (count + 1)).pow(a.rare).float()
     weight = (weight / weight[1]).clamp(max=12)
     net = Eyes(a.size).cuda().to(memory_format=torch.channels_last)

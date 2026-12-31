@@ -80,15 +80,16 @@ class Eyes(threading.Thread):
         p = f[:, 436:504].astype(np.int16)
         green = (p[..., 1] > 240) & (abs(p[..., 2] - 125) < 14) & (p[..., 0] < 25)
         amount = green.sum(1)       # the outline is enough; scenery can share the cyan middle
-        rows = np.nonzero(amount > 5)[0]
-        if not len(rows):
-            return None
-        # the biggest unbroken group of rows is the player
-        parts = np.split(rows, np.nonzero(np.diff(rows) > 12)[0] + 1)
-        part = max(parts, key=lambda r: amount[r].sum())
-        if amount[part].sum() < 300 or part[-1] - part[0] > 105:
-            return None
-        return (part[0] + part[-1]) / 2
+        for wide, least, low, high in ((5, 300, 0, 105), (3, 110, 25, 61)):     # the second is for a small one
+            rows = np.nonzero(amount > wide)[0]
+            if not len(rows):
+                continue
+            # the biggest unbroken group of rows is the player
+            parts = np.split(rows, np.nonzero(np.diff(rows) > 12)[0] + 1)
+            part = max(parts, key=lambda r: amount[r].sum())
+            if amount[part].sum() >= least and low <= part[-1] - part[0] <= high:
+                return (part[0] + part[-1]) / 2
+        return None
 
     @staticmethod
     def spike(f):
