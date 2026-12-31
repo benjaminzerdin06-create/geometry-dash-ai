@@ -162,6 +162,29 @@ class Place(threading.Thread):
                     self.log.append((round(x), round(d, 1)))
 
 
+class Recorder(threading.Thread):
+    """Keeps half-size pictures of the run with the player's position, to teach the second AI."""
+
+    def __init__(self, eyes, place, every=40):
+        super().__init__(daemon=True)
+        self.eyes, self.place, self.every, self.on = eyes, place, every, True
+        self.pictures, self.notes = [], []
+
+    def run(self):
+        next_x, zero = 0, None
+        while self.on:
+            time.sleep(0.004)
+            zero, now, frame = self.place.zero, self.eyes.now, self.eyes.frame
+            if zero is None or frame is None or self.eyes.turning:
+                next_x = 0
+                continue
+            x = (now[0] - zero) * SPEED
+            if x >= next_x and now[1] is not None:
+                self.pictures.append(cv2.resize(frame[..., :3], (W // 2, H // 2), interpolation=cv2.INTER_AREA))
+                self.notes.append((x, now[1], time.perf_counter()))
+                next_x = x + self.every
+
+
 class Keys:
     def __init__(self):
         self.down = False
@@ -309,6 +332,7 @@ def main():
     a.add_argument("--delay", type=float, default=0, help="input plus screen delay in ms")
     a.add_argument("--shots", default="", help="save pictures from START:END:STEP into frames/")
     a.add_argument("--log", default="last_run.json")
+    a.add_argument("--record", default="", help="save pictures of the run to this .npz file")
     a = a.parse_args()
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     ctypes.windll.winmm.timeBeginPeriod(1)
@@ -337,6 +361,9 @@ def main():
     eyes.start()
     place = Place(eyes, lv)
     place.start()
+    recorder = Recorder(eyes, place)
+    if a.record:
+        recorder.start()
     begin = time.perf_counter()
     try:
         while len(runs) < a.attempts and time.perf_counter() - begin < a.seconds:
@@ -358,7 +385,10 @@ def main():
         print("stopped:", e)
     finally:
         keys.set(False)
-        eyes.on = place.on = False
+        eyes.on = place.on = recorder.on = False
+    if recorder.pictures:
+        Path(a.record).parent.mkdir(exist_ok=True)
+        np.savez(a.record, pictures=np.array(recorder.pictures), notes=np.array(recorder.notes), want=want)
     if PICTURES:
         out = Path(__file__).parent / "frames"
         out.mkdir(exist_ok=True)

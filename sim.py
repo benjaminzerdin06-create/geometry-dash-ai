@@ -30,16 +30,17 @@ def start_state():
     return s
 
 
-def index(boxes, end):
-    """For every 30-unit column, the range of boxes that may touch it."""
+def index(boxes, end, begin=0.0):
+    """For every 30-unit column from begin to end, the range of boxes that may touch it."""
     n = int(end // CELL) + 3
     lo = np.zeros(n, np.int64)
     hi = np.zeros(n, np.int64)
-    for c in range(n):
+    skip = int(np.searchsorted(boxes[:, 1], begin - 200)) if begin else 0
+    for c in range(max(0, int(begin // CELL) - 2), n):
         a, b = c * CELL - 25, (c + 1) * CELL + 50
-        hit = np.nonzero((boxes[:, 1] < b) & (boxes[:, 3] > a))[0]
+        hit = np.nonzero((boxes[skip:, 1] < b) & (boxes[skip:, 3] > a))[0]
         if len(hit):
-            lo[c], hi[c] = hit[0], hit[-1] + 1
+            lo[c], hi[c] = skip + hit[0], skip + hit[-1] + 1
     return lo, hi
 
 
@@ -289,7 +290,7 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
 
 def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000):
     """Best button for every frame until end. Returns (presses, furthest x, reached end)."""
-    lo, hi = index(boxes, end)
+    lo, hi = index(boxes, end, x)
     states = np.repeat((start_state() if start is None else start)[None], 3, 0)[None].copy()
     old = np.zeros((1, 2), np.int64)
     cost = np.zeros(1)
