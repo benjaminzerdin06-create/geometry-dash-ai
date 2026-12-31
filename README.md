@@ -55,7 +55,7 @@ py -3.12 -m venv .venv
 This one only uses the screen, so it does not need a level's file:
 
 1. **Seeing** (`see.py`, `teach.py`, `teach_gpu.py`): a network marks blocks, spikes, portals, pads and orbs in a picture. It learns from pictures recorded while the first AI plays. The one in `teach_gpu.py` trains and runs on an NVIDIA graphics card. `teach.py` has a smaller one for the processor.
-2. **Following the camera** (`camera.py`): works out how high the camera is from the scenery and the floor's line.
+2. **Following the camera** (`camera.py`): works out how high the camera is from the scenery and the floor's line. Where a mirror portal turns the picture over, `turn.py` follows the player to the other side and flips every picture back.
 3. **Remembering** (`memory.py`): joins many pictures into a map of the level.
 4. **Deciding** (`look.py`): plans the next second of play again and again.
 5. **Learning** (`learn.py`): every attempt corrects the map. Where it crashed there must be something deadly, and where it passed there can't be. Between attempts it plans one careful route through everything it knows.

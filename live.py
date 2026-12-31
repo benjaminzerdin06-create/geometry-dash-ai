@@ -55,7 +55,8 @@ QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALI
 
 class Shared:
     SHAPES = [("n", (32,), np.float64), ("pic", (2, 360, 640, 3), np.uint8), ("press", (FRAMES,), np.int8),
-              ("want", (FRAMES, 5), np.float32), ("dream", (FRAMES,), np.int8), ("dwant", (FRAMES, 5), np.float32), ("sum", (HIGH, WIDE, 14), np.float32), ("seen", (HIGH, WIDE), np.float32)]
+              ("want", (FRAMES, 5), np.float32), ("dream", (FRAMES,), np.int8), ("dwant", (FRAMES, 5), np.float32), ("sum", (HIGH, WIDE, 14), np.float32), ("seen", (HIGH, WIDE), np.float32),
+              ("did", (FRAMES * FRAME,), np.int8)]
 
     def __init__(self, name=None):
         size = sum(int(np.prod(s)) * np.dtype(t).itemsize + 64 for _, s, t in self.SHAPES)
@@ -150,7 +151,9 @@ def seer(name, eyes):
 class Body:
     """What the player is doing: the physics of the simulator, corrected by what is seen."""
 
-    def __init__(self):
+    def __init__(self, did=None, want=None):
+        self.did, self.want = did, want # the button as it really was, for every step, and the path a ship follows
+        self.known = 0                  # step until which that button is known
         self.s, self.k = start_state(), 0
         self.seen, self.odd, self.path = [], 0, []
         self.guess = []                 # step, height by physics alone, height seen
@@ -183,8 +186,14 @@ class Body:
         s, i, x = self.s if s is None else s, self.k, 0.0
         for i in range(self.k, k):
             x = (i + 1) * SPEED / HZ
-            keep = s.copy()
-            if step(s, x, int(press[max(i - SPREAD, 0) // FRAME]), boxes, lo, hi) <= 0:
+            keep, frame = s.copy(), max(i - SPREAD, 0) // FRAME
+            button = int(press[frame])
+            if s[MODE] == SHIP and self.did is not None:    # it is steered, not flown by the planned buttons
+                if i < self.known:
+                    button = int(self.did[i])
+                elif self.want[frame, 4]:
+                    button = int(steer(s[Y], s[VY], *self.want[frame, [0, 1, 3]].tolist()))
+            if step(s, x, button, boxes, lo, hi) <= 0:
                 s[:] = keep             # the map says this is deadly, but it is still alive
                 s[Y] += s[VY] * K
         return s
@@ -516,6 +525,7 @@ def planner(name, seed, log, memory, crashes, found):
     tries, far, stuck, redo, best, out = -1, 0.0, 0, 0.0, sh.press.copy(), open(log, "w")
     flown = sh.want.copy()              # the path that belongs to the best buttons
     decide_seen(np.array([[0, 90.0, 0, 120, 30, 0, 15]]), np.array([[0, 90.0, 0, 120, 30, 0, 15]]), 0.0, start_state(), 320, 50)
+    steer(0.0, 0.0, 0.0, 0.0, 0.0)      # the first call is slow
     doom(start_state(), 0, 4, sh.press, sh.want, np.zeros((1, 7)), *index(np.zeros((1, 7)), 90.0))
     paths, whole = [], []
     if memory and Path(memory).exists():                # go on where the last session stopped
@@ -583,7 +593,7 @@ def planner(name, seed, log, memory, crashes, found):
             if n[ATTEMPT] == tries or not n[ALIVE]:
                 time.sleep(0.002)
                 continue
-            tries, body, last = n[ATTEMPT], Body(), 0
+            tries, body, last = n[ATTEMPT], Body(sh.did, sh.want), 0
             misses, ms, plans, late, slow, hurry = [], [], 0, 0, [], False
             lifted, n[LIFTED] = [], 0
             needs, calm = [], []                        # frames that the last quick plans took, and the others
@@ -619,7 +629,7 @@ def planner(name, seed, log, memory, crashes, found):
         if x + SIGHT < far:                 # it has been here before: look further ahead, from memory
             sight, keep, wide = max(sight, min(far + 200, x + KNOWN + 40)), int(many), KNOWN + 260
             wait = min(max(int(np.ceil(np.quantile(calm, 0.8))) + 2, LATE), CALM + 2) if calm else CALM
-        window = level.part(max(x - 120, 0), x + wide)
+        window = level.part(max(min(x, body.x) - 120, 0), x + wide)      # from where it was seen last
 
         def known_boxes(sure=False):
             b = exp.fix(window.boxes(sure))
@@ -633,11 +643,12 @@ def planner(name, seed, log, memory, crashes, found):
             return b
 
         boxes = known_boxes()
-        lo, hi = index(boxes, x + wide, x)
+        lo, hi = index(boxes, x + wide, min(x, body.x))
         y = (floor - row) / PX
         s = body.s
         if s[MODE] != CUBE and s[FLOOR] == 0 and body.k == 0:
             s[MODE] = CUBE
+        body.known = int((time.perf_counter() - n[ZERO]) * HZ) + LAG
         miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
         body.room(floor, exp)
         misses.append(abs(miss))
@@ -825,7 +836,28 @@ class Scroll:
         return when if self.sure >= 3 else None
 
 
+class Cut:
+    """Notices the moment the game jumps back to the start: from one picture to the next all edges change.
+
+    Some levels never look still, because their wheels and lights go on after a crash.
+    """
+
+    def __init__(self):
+        self.old = None
+
+    def see(self, frame):
+        """Takes a quarter-size picture."""
+        e = np.abs(cv2.Sobel(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), cv2.CV_32F, 1, 0))
+        e = np.minimum(np.where(e < 40, 0, e), 200)
+        old, self.old = self.old, e
+        if old is None:
+            return False
+        size = np.sqrt((e * e).sum() * (old * old).sum())
+        return size > 3e5 and (e * old).sum() < 0.45 * size
+
+
 def main():
+    from turn import Turn, search, upright
     from play import Eyes, H, Keys, Stop, TITLE, W, check as watch
     import win32gui
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -845,6 +877,15 @@ def main():
     if not a.pretend and (not win or win32gui.GetClientRect(win)[2:] != (W, H)):
         sys.exit("the game must be open in a 1280x720 window")
 
+    class Sight(Eyes):
+        """Also finds the player beside its usual place, while a mirror portal turns the picture over."""
+        was = None
+
+        def spike(self, f):
+            spot = search(f, self.was)
+            self.was = spot and spot[1]
+            return spot
+
     check = watch                           # stops the bot when the window is left or F8 is pressed
     sh = Shared()
     n, crashes, found, jobs = sh.n, mp.Queue(), mp.Queue(), mp.Queue()
@@ -859,7 +900,7 @@ def main():
         eyes = pretend.Eyes(a.pretend, a.seed, a.log.replace(".txt", "_truth.npy"))
         keys, check = pretend.Keys(eyes), lambda: None
     else:
-        eyes, keys = Eyes(*win32gui.ClientToScreen(win, (0, 0))), Keys()
+        eyes, keys = Sight(*win32gui.ClientToScreen(win, (0, 0))), Keys()
     eyes.start()
     done, begin, tries = [], time.perf_counter(), 0
     trail, ends = [], []
@@ -873,7 +914,10 @@ def main():
 
         def push(down):
             keys.set(down)
-            helm.key(time.perf_counter(), down)
+            now = time.perf_counter()
+            helm.key(now, down)
+            i = max(int((now - n[ZERO]) * HZ + LAG) + 1, 0)     # the first step that feels it
+            sh.did[i:i + HZ] = down
 
         def hold(w):
             """Steers the ship to where it should be when the button works."""
@@ -883,9 +927,11 @@ def main():
         quiet, met = time.perf_counter(), 0
         dead = True                             # first wait for a fresh start
         froze, trail, scroll, ends = None, [], Scroll(), []
+        cut, there = Cut(), 0.0                 # there: when the player was last seen
+        turn = Turn(eyes)
         while time.perf_counter() - begin < a.seconds and tries <= a.attempts:
             check()
-            t, row, _ = eyes.now
+            t, row, spot = eyes.now
             if t == last or eyes.frame is None:
                 if not dead:                    # the button has to change exactly on time
                     i = int(((time.perf_counter() - n[ZERO]) * HZ - SPREAD + LAG) / FRAME)
@@ -901,12 +947,18 @@ def main():
             before = [v for v in before if t - v[0] < 0.2] + [(t, small)]
             than = [v[1] for v in before if t - v[0] >= 0.03]
             moved = (abs(small - than[-1]).max(2) > 8).mean() if than else 1.0
-            stopped = None if dead else scroll.see(t, frame[::4, ::4, :3].copy())
+            flips, turning = turn.flips, not dead and turn.see(t, spot)
+            if turning:
+                row = spot[1] if spot else None
+                scroll = Scroll()
+            stopped = None if dead or turning else scroll.see(t, frame[::4, ::4, :3].copy())
             if moved < 0.02:
                 froze = froze or t
             if dead:
                 if row is not None and not froze:
                     met += 1            # an attempt that was already going on: let it end first
+                if cut.see(frame[::4, ::4, :3].copy()) and t - there > 0.15 and met > 20:
+                    start = t
                 if moved >= 0.02:
                     if froze and t - froze > 0.25 and met > 20:
                         start = t               # it moves again: maybe a new attempt
@@ -933,15 +985,21 @@ def main():
                 if row is not None:
                     seen_at = t
                     good = x
-                n[TIME], n[ROW] = t, np.nan if row is None else row
-                cv2.resize(frame[..., :3], (640, 360), dst=sh.pic[(int(n[SEQ]) + 1) % 2], interpolation=cv2.INTER_AREA)
-                n[SEQ] += 1
+                half = cv2.resize(frame[..., :3], (640, 360), interpolation=cv2.INTER_AREA)
+                if turning:                     # most of the time nothing is where it belongs then
+                    half = upright(half, spot[0]) if spot else None
+                if half is not None:
+                    n[TIME], n[ROW] = t, np.nan if row is None else row
+                    sh.pic[(int(n[SEQ]) + 1) % 2] = half
+                    n[SEQ] += 1
+                if turn.flips != flips:
+                    print(f"attempt {tries}: the picture turned over at {x:.0f}", flush=True)
                 if (stopped and t - start_at > 0.4) or t - seen_at > 0.45:
                     if stopped:
                         good = min(good, (stopped - n[ZERO]) * SPEED)
                     ends.append((round(good), round(x), bool(stopped)))
                     keys.set(False)
-                    dead, quiet = True, t
+                    dead, quiet, turn = True, t, Turn(eyes)
                     n[DEATH], n[ALIVE] = good, 0
                     done.append(good)
                     print(f"attempt {tries}: reached {good:.0f}", flush=True)
@@ -955,6 +1013,7 @@ def main():
                     else:
                         helm.t = None
                         push(bool(sh.press[i]))
+            there = t if row is not None else there
             last = t
     except Stop as e:
         print("stopped:", e)
