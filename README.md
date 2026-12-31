@@ -34,3 +34,4 @@ py -3.12 -m venv .venv
 | Can't Let Go | **beaten**, with one coin |
 | Jumper | **beaten**, first attempt |
 | Time Machine | **beaten**, first attempt, with two coins |
+| Cycles | **beaten** |

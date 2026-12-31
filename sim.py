@@ -151,9 +151,10 @@ def step(s, x, press, boxes, lo, hi):
                     s[FLIP] = flip
                     s[VY] *= 0.5
             elif act != mode:
+                if act == SHIP or mode == SHIP:
+                    s[VY] *= 0.5        # the ball's portal keeps the full speed
                 s[MODE] = act
                 mode = act
-                s[VY] *= 0.5
                 if act == CUBE:
                     s[FLOOR], s[CEIL] = 0, 1e9
                 else:
