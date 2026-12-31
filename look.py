@@ -7,10 +7,12 @@ import time
 
 import numpy as np
 
-from levels import Level
-from sim import FRAME, HZ, SPEED, index, plan, start_state, step
+from levels import HAZARD, PORTAL, Level
+from sim import FRAME, HZ, MODE, SHIP, SPEED, index, plan, start_state, step
 
 AHEAD = 330.0       # units visible in front of the player
+ROOM = (8, 4)       # units that a ship should stay away from everything, if there is a way
+EARLY = 10          # and times that as far before it, or every new plan puts off the turn again
 KEEP = 300          # routes compared at once: more is safer but slower
 EVERY = 8           # frames played before deciding again (8 frames = 133 ms)
 
@@ -21,8 +23,29 @@ def decide(boxes, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
     return plan(seen, x + ahead, start=state.copy(), x=x, keep=keep, old=old)[0]
 
 
+def roomy(boxes, margin, ship=False):
+    """The same map with spikes and blocks a bit bigger wherever the player is a ship.
+
+    A real ship wobbles around its path, so a path that only just fits is a bad one.
+    ship = whether the player is a ship at the start of this map.
+    """
+    out, change = boxes.copy(), boxes[(boxes[:, 0] == PORTAL) & (boxes[:, 5] < 3)]
+    before = np.searchsorted(change[:, 1], boxes[:, 1], side="right")
+    mode = np.r_[1.0 if ship else 0.0, change[:, 5]][before] == 1
+    grow = mode & (boxes[:, 0] <= HAZARD)
+    out[grow, 2] -= margin
+    out[grow, 4] += margin
+    out[grow, 1] -= EARLY * margin
+    return out[np.argsort(out[:, 1], kind="stable")]
+
+
 def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
     """Like decide, but if everything ahead looks blocked, ignores what might be a mistake."""
+    if state[MODE] == SHIP:
+        for room in ROOM:
+            presses = decide(roomy(boxes, room, True), x, state, ahead, keep // 2, old)
+            if len(presses) * FRAME * SPEED / HZ >= ahead - 10:
+                return presses
     presses = decide(boxes, x, state, ahead, keep, old)
     if len(presses) * FRAME * SPEED / HZ < ahead - 10:
         other = decide(sure, x, state, ahead, keep, old)

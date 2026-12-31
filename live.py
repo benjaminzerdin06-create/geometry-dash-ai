@@ -26,7 +26,7 @@ import cv2
 import numpy as np
 
 from learn import Experience
-from look import decide_seen
+from look import ROOM, decide_seen, roomy
 from memory import CELL, HIGH, Map
 from sim import (CUBE, FLIP, FLOOR, FRAME, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, index,
                  plan, start_state, steer, step, trace)
@@ -38,6 +38,8 @@ PX = 2.25
 LATE = 7                        # frames between a decision and its first new button
 LAG = 3                         # steps the game needs to react to the button
 SIGHT = 318                     # units ahead that a picture shows clearly
+KNOWN = 600                     # units ahead that a ship plans where the level is known already
+SLIP = 0.04                     # units that the position is corrected at most, every 22 units
 START = -0.5                    # units travelled when a new attempt first shows on the screen
 
 # numbers shared by the three programs
@@ -78,7 +80,7 @@ def seer(name, eyes):
             if n[ATTEMPT] == attempt:
                 continue
         if n[ATTEMPT] != attempt:
-            attempt, cam, added = n[ATTEMPT], Camera(), -99
+            attempt, cam, added, arrows, sides = n[ATTEMPT], Camera(), -99, 0j, 0.0
         if n[SEQ] == last:
             continue
         seq = last = n[SEQ]
@@ -95,7 +97,15 @@ def seer(name, eyes):
             cam.nudge(max(min(n[FIX], 4.0), -4.0))
             n[FIX] = 0
         if x - added >= 22:
-            level.add(net, pic, x, floor, turn)
+            z, many = level.add(net, pic, x, floor, turn)
+            # the game's clock is a little faster than this one, which adds up to half a block in a
+            # level. Blocks stand on a grid, so their sides show how far off the position is.
+            arrows, sides = 0.97 * arrows + z, 0.97 * sides + many
+            if sides > 60 and abs(arrows) > 0.8 * sides:
+                move = min(max(0.1 * np.angle(arrows) * 30 / (2 * np.pi), -SLIP), SLIP)
+                arrows *= np.exp(-2j * np.pi * move / 30)
+                if n[ATTEMPT] == attempt and n[ALIVE]:
+                    n[ZERO] += move / SPEED
             turn += 1
             added = x
             n[S_SIGHT] = x + SIGHT
@@ -180,7 +190,10 @@ def dreamer(name, jobs):
         except queue.Empty:
             continue
         boxes, sure, end = job
-        presses, x, ok = plan(boxes, end, keep=600)
+        for room in (*ROOM, 0):
+            presses, x, ok = plan(roomy(boxes, room), end, keep=600)
+            if ok:
+                break
         if not ok:                              # maybe something it saw is not really there
             other, x2, _ = plan(sure, end, keep=600)
             if x2 > x:
@@ -211,11 +224,12 @@ def planner(name, seed, log, memory, jobs):
         wide = old["sum"].shape[1]
         level.sum[:, :wide], level.seen[:, :wide] = old["sum"], old["seen"]
         exp.deaths, exp.pads, exp.safe = [tuple(d) for d in old["deaths"]], old["pads"].tolist(), old["safe"]
+        exp.maybe = [tuple(q) for q in old["maybe"]] if "maybe" in old else []
         far, best = float(old["far"]), old["press"].copy()
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
     n[READY2] = 1
-    body, ways, route, used = None, None, 0.0, 0
+    body, ways, route, used, weak = None, None, 0.0, 0, False
     if far:
         known = level.part(0, far + 330)
         jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
@@ -227,6 +241,7 @@ def planner(name, seed, log, memory, jobs):
                 paths.append(path)
                 if len(path) > 8:
                     exp.add(path, True)         # only real sightings: a line between them could cut a corner
+                    weak = x < far - 300        # what worked once passes something too closely: plan it again
                     if x > far + 20:
                         far, stuck, redo, best, flown = x, 0, 0.0, sh.press.copy(), body.flown(x - 20)
                     else:
@@ -240,7 +255,7 @@ def planner(name, seed, log, memory, jobs):
                 known = level.part(0, far + 330)
                 jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
             # repeating what worked is the most reliable; when that stays stuck, try a whole new route
-            if stuck % 3 == 2 and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries:
+            if (weak or stuck % 3 == 2) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries:
                 used, route = n[D_NEW], n[D_END]        # a new careful route is ready
                 sh.press[:], ways = sh.dream, sh.dwant.copy()
             if n[ATTEMPT] == tries or not n[ALIVE]:
@@ -250,9 +265,11 @@ def planner(name, seed, log, memory, jobs):
             misses, ms, plans, late = [], [], 0, 0
             start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
             lost, left, same, rejoined = 0, None, 0, 0
+            lead, trail = sh.press.copy(), flown        # the buttons to repeat, and their path
             if ways is not None:                        # follow the careful route, then plan while playing
-                sh.want[:] = ways
+                sh.want[:] = trail = ways
                 start = max(0.0, min(route, far + 60) - 300 * (1 + stuck // 2 % 4))
+            begin = start
             rng = np.random.default_rng([seed, int(tries)])
             forget = {}
         if n[S_SEQ] == last:
@@ -264,8 +281,10 @@ def planner(name, seed, log, memory, jobs):
         if k <= body.k or np.isnan(row):
             continue
         x = k * SPEED / HZ
-        window = level.part(max(x - 120, 0), x + 460)
-        sight = n[S_SIGHT]
+        sight, keep, wide = n[S_SIGHT], 160, 460
+        if body.s[MODE] == SHIP and x + SIGHT < far:        # a ship turns slowly, so it uses what it remembers
+            sight, keep, wide = max(sight, min(far + 200, x + KNOWN + 40)), 80, KNOWN + 160
+        window = level.part(max(x - 120, 0), x + wide)
         both = []
         for sure in (False, True):
             b = exp.fix(window.boxes(sure))
@@ -278,7 +297,7 @@ def planner(name, seed, log, memory, jobs):
                 b = b[~near]
             both.append(b)
         boxes = both[0]
-        lo, hi = index(boxes, x + 460, x)
+        lo, hi = index(boxes, x + wide, x)
         y = (floor - row) / PX
         s = body.s
         if s[MODE] != CUBE and s[FLOOR] == 0 and body.k == 0:
@@ -296,13 +315,20 @@ def planner(name, seed, log, memory, jobs):
                 same = 0
             continue
         # back on the path that worked, standing in the same place: go on repeating
-        f = flown[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
-        if left and ways is None and f[4] and x < far - 400 and f[2] == s[MODE] != SHIP and s[GROUND] and abs(f[0] - y) < 4 and abs(f[1]) < 0.5:
+        f = trail[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
+        if left and f[4] and x < begin - 100 and f[2] == s[MODE] == SHIP:
+            if abs(f[0] - y) < 8 and abs(f[1] - s[VY]) < 1.5 and f[3] == s[FLIP]:
+                i = k // FRAME + 3
+                sh.press[i:], sh.want[i:] = lead[i:], trail[i:]
+                start, lost, left = begin, 0, None
+                rejoined += 1
+                continue
+        elif left and f[4] and x < begin - 100 and f[2] == s[MODE] and s[GROUND] and abs(f[0] - y) < 4 and abs(f[1]) < 0.5:
             same += 1
             i = k // FRAME + 3
-            if same >= 3 and not best[i - 3:i + 1].any() and not sh.press[i - 3:i + 1].any():
-                sh.press[i:], sh.want[i:] = best[i:], flown[i:]
-                start, lost, left = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo)), 0, None
+            if same >= 3 and not lead[i - 3:i + 1].any() and not sh.press[i - 3:i + 1].any():
+                sh.press[i:], sh.want[i:] = lead[i:], trail[i:]
+                start, lost, left = begin, 0, None
                 rejoined += 1
                 continue
         else:
@@ -315,7 +341,7 @@ def planner(name, seed, log, memory, jobs):
         if view < 60:
             late += 1
             continue
-        presses = decide_seen(both[0], both[1], x1, ahead, view, 160, old)
+        presses = decide_seen(both[0], both[1], x1, ahead, view, keep, old)
         if not len(presses):
             presses = np.array([int(tries) // 2 % 2] * 8, np.int8)
         if (time.perf_counter() - n[ZERO]) * HZ > (first - 1) * FRAME:      # too slow this time
@@ -338,7 +364,7 @@ def planner(name, seed, log, memory, jobs):
     whole = level.part(0, far + 500)
     if memory:
         np.savez_compressed(memory, sum=whole.sum, seen=whole.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
-                            pads=np.array(exp.pads).reshape(-1, 7), safe=exp.safe, far=far, press=best, want=flown)
+                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown)
     np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=whole.boxes(),
              sure=whole.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), allow_pickle=True)
 

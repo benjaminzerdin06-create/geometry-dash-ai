@@ -13,6 +13,7 @@ import numpy as np
 
 from levels import HAZARD, PAD, SOLID, Level
 from look import AHEAD, EVERY, decide_seen
+from memory import settle
 from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, plan, start_state, step
 
 BACK = 200.0                    # units before a crash where planning starts again
@@ -43,7 +44,7 @@ class Experience:
         out = boxes
         if len(self.safe):
             sx, sy = self.safe.T
-            keep = np.ones(len(out), bool)
+            keep, out = np.ones(len(out), bool), out.copy()
             for i, b in enumerate(out):
                 if b[0] > SOLID and b[0] != HAZARD:
                     continue
@@ -52,8 +53,17 @@ class Experience:
                     continue
                 x, y = sx[a:z], sy[a:z]
                 r = 9.0 if b[0] == HAZARD else 4.0     # touching a spike kills; a block only from inside
-                inside = (x + r > b[1]) & (x - r < b[3]) & (y + r > b[2]) & (y - r < b[4])
+                side = r if b[0] == HAZARD else -2.0   # dropping off the end of a platform is not going through it
+                inside = (x + side > b[1]) & (x - side < b[3]) & (y + r > b[2]) & (y - r < b[4])
                 keep[i] = not inside.any()
+                if keep[i] and b[0] == HAZARD:          # passed closely: it cannot reach into where the player was
+                    for px, py in zip(x, y):
+                        l, d, r1, u = out[i, 1:5]
+                        into = np.array([px + 13 - l, py + 13 - d, r1 - px + 13, u - py + 13])
+                        if into.min() > 0:
+                            j = int(into.argmin())
+                            if into[j] < 5:
+                                out[i, 1 + j] += into[j] if j < 2 else -into[j]
             out = out[keep]
         seen = out[out[:, 0] == PAD]            # a pad on the map explains it already
         pads = [p for p in self.pads if not ((abs(seen[:, 1] - p[1]) < 45) & (abs(seen[:, 2] - p[2]) < 50)).any()]
@@ -116,7 +126,7 @@ class Experience:
     def bounce(self, x, y, speed, flipped):
         """Thrown up without pressing: there must be a jump pad here."""
         kind = min(((16.0, 0), (10.4, 1)), key=lambda q: abs(q[0] - speed))[1]
-        if x < 100 or any(abs(p[1] + 12.5 - x) < 40 and abs(p[6] - y) < 30 for p in self.pads):
+        if x < 100 or any(abs(p[1] - x) < 40 and abs(p[6] - y) < 30 for p in self.pads):
             return
         # it could be a mistake: only believe it when a second attempt was thrown up here too
         before = [q for q in self.maybe if abs(q[0] - x) < 25 and abs(q[1] - y) < 25]
@@ -124,7 +134,8 @@ class Experience:
         if not any(q[2] != len(self.deaths) for q in before):
             return
         edge = y + 13 if flipped else y - 13
-        self.pads.append([PAD, x, edge - 2, x + 25, edge + 2, kind, edge])
+        # the player's front touches a pad half a block before the player's middle gets there
+        self.pads.append([PAD, *settle(x + 11, edge - 2, x + 36, edge + 2), kind, edge])
 
     def add(self, path, crashed):
         """path: x, y of every step of an attempt."""

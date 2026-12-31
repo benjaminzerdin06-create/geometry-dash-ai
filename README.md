@@ -74,6 +74,6 @@ Two player-made levels were kept out of the training as a test:
 | Easy: spikes found / really spikes | 80% / 45% | 86% / 68% |
 | Dreamland: spikes found / really spikes | 78% / 53% | 89% / 71% |
 | Easy in the simulator, attempts needed | not beaten, best 55% | 7 to 8 |
-| Dreamland in the simulator, attempts needed | 8 to 10 | 4 to 6 |
+| Dreamland in the simulator, attempts needed | 8 to 10 | 3 to 5 |
 
-In the real game its best so far, with the eyes on the processor, is 76% of "Easy", a player-made level it had never seen.
+In the real game it has not beaten a level it had never seen yet. Its best so far is 98% of "Easy": the first try, knowing nothing about the level, got to 40%, and after about 25 more attempts it crashed into the very last spikes. With the eyes on the processor its best was 76%.

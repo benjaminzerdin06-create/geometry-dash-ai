@@ -7,6 +7,7 @@ from see import COLS, H, KINDS, PLAYER, ROWS, UNIT, patches, shrink
 
 CELL = 5                        # units per map square
 HIGH = 160                      # squares above the floor that are remembered (800 units)
+EDGES = ((COLS[:-1] + COLS[1:] + 1) / 2 - PLAYER) / UNIT       # the lines between spots, in units from the player
 R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
 
@@ -31,9 +32,12 @@ class Map:
         """Adds what a picture shows. x = player's position, floor = the floor's row in 720p."""
         ux = x + (C0 + 0.5 - PLAYER) / UNIT
         uy = (floor * H / 720 - R0 - 0.5) / UNIT
+        grid = 0j, 0.0
         use = (uy > 0) & (uy < HIGH * CELL) & (ux > 0) & (abs(ux - x) > 25)   # not the player itself
         if hasattr(net, "scan"):        # the big network on the graphics card sees the whole picture at once
-            p = np.exp(net.scan(picture)[use])
+            p = np.exp(net.scan(picture))
+            grid = wave(p[:, 1].reshape(len(ROWS), -1), x)
+            p = p[use]
         elif turn is not None:          # to be quick: every second spot, and only ahead
             use &= (ux > x + 25) & ((R0 // 2 + C0 // 2 + turn) % 2 == 0)
         if not hasattr(net, "scan"):
@@ -44,6 +48,7 @@ class Map:
         r, c = (uy[use] // CELL).astype(int), (ux[use] // CELL).astype(int)
         np.add.at(self.sum, (r, c), p)
         np.add.at(self.seen, (r, c), 1)
+        return grid
 
     def labels(self):
         """The label from see.NAMES for every square."""
@@ -105,11 +110,16 @@ class Map:
                     cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
                     tall = 6 if hh * CELL > 12 else 3
                     l, r, d, u = cx - 4, cx + 4, cy - tall, cy + tall
+                    mx, my = cx // 30 * 30 + 15, cy // 30 * 30 + 15
+                    if tall == 6 and abs(cx - mx) < 6 and abs(cy - my) < 6:     # most stand in the middle of a tile
+                        l, r, d, u = mx - 3, mx + 3, my - 6, my + 6
                 elif kind == HAZARD:                    # a row of spikes, less the margin it was taught with
                     l, r, d, u = l * CELL + 3, (l + ww) * CELL - 3, d * CELL + 2, (d + hh) * CELL - 2
                 else:
                     cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
                     l, r, d, u = cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
+                    if kind == PAD:
+                        l, d, r, u = settle(l, d, r, u)
                 rows.append([kind, l, d, r, u, action, (d + u) / 2])
         # a floor that was off the screen, or might have spikes, counts as deadly
         p = np.exp(self.sum[:2] / np.maximum(self.seen[:2], 1)[..., None])
@@ -124,6 +134,29 @@ class Map:
         out = np.array(rows, np.float64).reshape(-1, 7)
         out[:, [1, 3]] += self.begin
         return out
+
+
+def settle(l, d, r, u):
+    """Puts a jump pad where pads usually are: in the middle of a tile, on its floor or ceiling."""
+    x, y = (l + r) / 2, (d + u) / 2
+    mx, my = x // 30 * 30 + 15, round(y / 30) * 30
+    if abs(x - mx) < 7:
+        l, r = mx - 12.5, mx + 12.5
+    if abs(y - my) < 11:
+        d, u = (my, my + 4) if y >= my else (my - 4, my)
+    return l, d, r, u
+
+
+def wave(solid, x):
+    """Where the sides of blocks are on the 30-unit grid that levels are built on.
+
+    Returns a sum of arrows, one turn per 30 units, and how many sides there were. If all sides
+    are on the grid the arrows point the same way, and their angle is the mistake in x.
+    """
+    side = np.abs(np.diff(solid, axis=1))
+    side[side < 0.3] = 0
+    side[:, abs(EDGES) < 30] = 0                    # not the player itself
+    return (side * np.exp(2j * np.pi * (x + EDGES) / 30)).sum(), side.sum()
 
 
 def runs(line):
