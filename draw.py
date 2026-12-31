@@ -112,8 +112,23 @@ def backdrops(kind):
 
 
 def tiled(p, left, top, h, w):
-    rows = (np.arange(h) + int(top)) % p.shape[0]
-    return p[rows][:, (np.arange(w) + int(left)) % p.shape[1]]
+    """A piece of a picture that repeats forever."""
+    out, r = np.empty((h, w, 3), np.float32), 0
+    while r < h:
+        a, c = (r + int(top)) % p.shape[0], 0
+        n = min(p.shape[0] - a, h - r)
+        while c < w:
+            b = (c + int(left)) % p.shape[1]
+            m = min(p.shape[1] - b, w - c)
+            out[r:r + n, c:c + m] = p[a:a + n, b:b + m]
+            c += m
+        r += n
+    return out
+
+
+def tinted(picture, ink):
+    """The picture times a colour."""
+    return cv2.multiply(picture, (*map(float, ink), 0.0))
 
 
 class Scene:
@@ -147,8 +162,7 @@ class Scene:
         back, ground = backdrops("bg"), backdrops("ground")
         bg = back[0 if rng.random() < 0.6 else rng.integers(len(back))]     # older levels all share the first one
         shade = colour(rng, 0.25)
-        canvas = tiled(bg, x * 0.1 * PX + rng.integers(900), rng.integers(200), 360, 640) * shade * 255
-        canvas = np.ascontiguousarray(canvas, np.float32)
+        canvas = tinted(tiled(bg, x * 0.1 * PX + rng.integers(900), rng.integers(200), 360, 640), shade * 255)
         line = floor / 2
         near = np.nonzero(np.abs(self.x - x - 90) < 420)[0]
         tint = np.ones(3, np.float32) if rng.random() < 0.6 else 0.5 + 0.5 * colour(rng, 0.6)
@@ -182,12 +196,14 @@ class Scene:
                 ball, _, _ = stamp("rod_ball_02_001", False, False, 0, round(pulse * 0.55, 1))
                 up = p.shape[0] / 2 + 5 * PX
                 paste(canvas, ball, c, r - (-up if fy else up), shade * 1.6 + 0.3, fade)
-        bright = np.maximum(canvas.min(2) - 200, 0)     # white edges glow
-        canvas += (cv2.GaussianBlur(bright, (0, 0), 2.5) * rng.uniform(1, 5))[..., None]
+        b, g, r = cv2.split(canvas)                     # white edges glow
+        bright = cv2.threshold(cv2.min(cv2.min(b, g), r) - 200, 0, 0, cv2.THRESH_TOZERO)[1]
+        glow = cv2.GaussianBlur(bright, (0, 0), 2.5) * np.float32(rng.uniform(1, 5))
+        canvas = cv2.merge((b + glow, g + glow, r + glow))
         if line < 360:
             top = max(int(round(line)), 0)
-            soil = tiled(ground[rng.integers(len(ground))], x * PX, 0, 360 - top, 640) * colour(rng, 0.25) * 255
-            canvas[top:] = soil
+            soil = tiled(ground[rng.integers(len(ground))], x * PX, 0, 360 - top, 640)
+            canvas[top:] = tinted(soil, colour(rng, 0.25) * 255)
             canvas[top:top + 1] = 255
         self.player(canvas, rng, row)
         if row is not None:
@@ -196,7 +212,7 @@ class Scene:
         for _ in range(rng.integers(0, 14)):
             c, r, n = ME - rng.uniform(-30, 90), rng.uniform(20, 340), rng.integers(1, 4)
             cv2.rectangle(canvas, (int(c), int(r)), (int(c) + int(n), int(r) + int(n)), (colour(rng, 0.7) * 255).tolist(), -1)
-        return np.clip(canvas, 0, 255).astype(np.uint8)
+        return cv2.convertScaleAbs(canvas)
 
 
     @staticmethod

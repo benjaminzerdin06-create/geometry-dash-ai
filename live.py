@@ -26,7 +26,7 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")      # enough, and it keeps t
 import cv2
 import numpy as np
 
-from learn import Experience
+from learn import MOST, Experience
 from look import ROOM, decide_seen, roomy
 from memory import CELL, HIGH, Map
 from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, index,
@@ -67,12 +67,15 @@ class Shared:
 
 # ---------------------------------------------------------------- seer
 def planned(want, x):
-    """The height that the player should have at x, or nan if there is no plan for there."""
+    """The height that the player should have at x, or nan if there is no plan for there.
+
+    Also nan for a ship: the camera stands still then, and a ship is never exactly on its path.
+    """
     i = (x / SPEED * HZ + 1 - SPREAD) / FRAME - 1       # row i belongs to the end of frame i
     if not 0 <= i < FRAMES - 1:
         return np.nan
     a, b = want[int(i)], want[int(i) + 1]
-    if not (a[4] and b[4]):
+    if not (a[4] and b[4]) or a[2] == SHIP or b[2] == SHIP:
         return np.nan
     return float(a[0] + (b[0] - a[0]) * (i - int(i)))
 
@@ -237,14 +240,15 @@ def careful(boxes, sure, end):
     return presses, way, min(x, way[-1, 0]) if len(way) else 0.0
 
 
-def turn_back(whole, boxes, far, more):
+def turn_back(whole, boxes, far, more, most=2000):
     """How far before a crash it has to start doing something else.
 
     Tries places further and further back on the way it came, until there is a way past the crash.
-    more = how many places further back than that. Returns None if it finds no way.
+    more = how many places further back than that; most = how far back to look. Returns None if
+    it finds no way.
     """
     xs = np.array([v[0] for v in whole])
-    for back in range(300, 2000, 150):
+    for back in range(300, most, 150):
         i = int(np.searchsorted(xs, far - back + 70))       # the first new button comes a little later
         if i >= len(xs) or far - back < 0:
             return None
@@ -285,7 +289,7 @@ def planner(name, seed, log, memory, jobs):
     tries, far, stuck, redo, best, out = -1, 0.0, 0, 0.0, sh.press.copy(), open(log, "w")
     flown = sh.want.copy()              # the path that belongs to the best buttons
     decide_seen(np.array([[0, 90.0, 0, 120, 30, 0, 15]]), np.array([[0, 90.0, 0, 120, 30, 0, 15]]), 0.0, start_state(), 320, 50)
-    paths = []
+    paths, whole = [], []
     if memory and Path(memory).exists():                # go on where the last session stopped
         old = np.load(memory)
         wide = old["sum"].shape[1]
@@ -295,8 +299,9 @@ def planner(name, seed, log, memory, jobs):
         far, best = float(old["far"]), old["press"].copy()
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
+        whole = [(v[0], v[1:].copy()) for v in old["whole"]] if "whole" in old else []
     n[READY2] = 1
-    body, ways, route, used, weak, whole, back = None, None, 0.0, 0, False, [], None
+    body, ways, route, used, weak, back = None, None, 0.0, 0, False, None
     before = exp
     if far:
         known = level.part(0, far + 330)
@@ -314,17 +319,22 @@ def planner(name, seed, log, memory, jobs):
                     if x > far + 20:
                         far, stuck, redo, best, flown, whole = x, 0, 0.0, sh.press.copy(), body.flown(x - 20), body.whole
                     else:
+                        whole = body.whole if not whole and x > far - 60 else whole
                         stuck += 1
                         redo = max(redo, far - x + 300) if x < start else redo
                     print(f"died at {x:.0f}, height {path[-1, 1]:.0f}; furthest {far:.0f}, tries there {stuck}; "
                           f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times; "
-                          f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms", file=out, flush=True)
+                          f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}", file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
                 body, used, ways = None, -1, None
                 known = level.part(0, far + 330)
-                known = exp.fix(known.boxes()), exp.fix(known.boxes(True))
+                raw, back = (known.boxes(), known.boxes(True)), None
+                for exp.most in MOST:               # as careful as possible, but there must be a way
+                    known = exp.fix(raw[0]), exp.fix(raw[1])
+                    back = turn_back(whole, known[0], far, stuck // 2 % 6, 2000 if exp.most == MOST[-1] else 800)
+                    if back or not whole:
+                        break
                 jobs.put((*known, far + 230))
-                back = turn_back(whole, known[0], far, stuck // 2 % 6) if whole else None
             # repeating what worked is the most reliable; when that stays stuck, try a whole new route
             if (weak or stuck % 3 == 2) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries \
                     and n[D_END] > far - 50:
@@ -437,12 +447,13 @@ def planner(name, seed, log, memory, jobs):
     if n[WON]:                          # the last attempt did not end in a crash after all
         exp = before
         print("finished the level", file=out, flush=True)
-    whole = level.part(0, far + 500)
+    known = level.part(0, far + 500)
     if memory:
-        np.savez_compressed(memory, sum=whole.sum, seen=whole.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
-                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown)
-    np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=whole.boxes(),
-             sure=whole.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), allow_pickle=True)
+        np.savez_compressed(memory, sum=known.sum, seen=known.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
+                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
+                            whole=np.array([np.r_[v[0], v[1]] for v in whole]))
+    np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=known.boxes(),
+             sure=known.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), allow_pickle=True)
 
 
 # ---------------------------------------------------------------- main
@@ -606,7 +617,8 @@ def main():
                     w = sh.want[i]
                     if w[4] and w[2] == SHIP and row is not None:       # the ship is steered all the time
                         y = (n[S_FLOOR] - row) / PX
-                        speed = 0.7 * speed + 0.3 * (y - height) / max((t - last) * HZ * K, 1e-3)
+                        new = 1 - np.exp((last - t) / 0.026)    # by time: pictures do not come evenly
+                        speed += new * ((y - height) / max((t - last) * HZ * K, 1e-3) - speed)
                         height = y
                         keys.set(bool(steer(y, speed, w[0], w[1], w[3])))
                     else:

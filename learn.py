@@ -17,6 +17,7 @@ from memory import settle
 from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, plan, start_state, step
 
 BACK = 200.0                    # units before a crash where planning starts again
+MOST = 6.0, 3.0, 1.5, 0.0       # how much bigger than it looks a spike may get by crashing into it
 
 
 def near(boxes, x, y, reach=27):
@@ -32,6 +33,7 @@ class Experience:
         self.deaths = []                    # x, y of every crash
         self.safe = np.zeros((0, 2))        # x, y passed alive
         self.maybe = []                     # x, y, attempt of every unexpected throw
+        self.most = MOST[0]                 # less when there would be no way through
         self.pads = []                      # jump pads it noticed because it was thrown up
 
     def doubt(self, boxes, x, share):
@@ -92,7 +94,10 @@ class Experience:
                 out[small, 3] += 3
                 out[close, 4] += 3
                 out[close, 2] -= 3
-        if out is not plain:                    # but never so far that a way that worked is closed
+        if out is not plain:                    # but only so far, and never closing a way that worked
+            grown = (out[:, 0] == HAZARD) & (plain[:, 0] == HAZARD)
+            out[grown, 1:3] = np.maximum(out[grown, 1:3], plain[grown, 1:3] - self.most)
+            out[grown, 3:5] = np.minimum(out[grown, 3:5], plain[grown, 3:5] + self.most)
             for i in np.nonzero((out != plain).any(1))[0]:
                 if self.passed(out[i]):
                     out[i] = plain[i]
