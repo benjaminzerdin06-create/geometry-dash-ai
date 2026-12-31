@@ -37,9 +37,11 @@ WIDE = LENGTH // CELL + 200
 FRAMES = int(LENGTH / SPEED * HZ / FRAME) + 400
 PX = 2.25
 LATE = 7                        # frames between a decision and its first new button
+CALM = 14                       # the same where the level is known already: time to compare more routes
 LAG = 3                         # steps the game needs to react to the button
 SIGHT = 318                     # units ahead that a picture shows clearly
-KNOWN = 600                     # units ahead that a ship plans where the level is known already
+KNOWN = 600                     # units ahead that it plans where the level is known already
+MANY = 400                      # routes that it compares there
 SLIP = 0.04                     # units that the position is corrected at most, every 22 units
 START = -0.5                    # units travelled when a new attempt first shows on the screen
 
@@ -240,21 +242,46 @@ def careful(boxes, sure, end):
     return presses, way, min(x, way[-1, 0]) if len(way) else 0.0
 
 
-def turn_back(whole, boxes, far, more, most=2000):
+def turn_back(whole, best, boxes, far, more, most=2000):
     """How far before a crash it has to start doing something else.
 
     Tries places further and further back on the way it came, until there is a way past the crash.
-    more = how many places further back than that; most = how far back to look. Returns None if
-    it finds no way.
+    more = how many places further back than that; most = how far back to look. Returns the first
+    frame that changes, the new buttons and the path that belongs to them, or None if there is no way.
     """
     xs = np.array([v[0] for v in whole])
     for back in range(300, most, 150):
         i = int(np.searchsorted(xs, far - back + 70))       # the first new button comes a little later
         if i >= len(xs) or far - back < 0:
             return None
-        if plan(boxes, far + 100, whole[i][1], xs[i], keep=160)[2]:
-            return back + 150 * more
+        k, s = int(round(xs[i] * HZ / SPEED)), whole[i][1].copy()
+        first = -(-k // FRAME)
+        lo, hi = index(boxes, far + 400, max(xs[i] - 200, 0))
+        for j in range(k, first * FRAME):                   # plans begin at a whole frame
+            step(s, (j + 1) * SPEED / HZ, int(best[max(j - SPREAD, 0) // FRAME]), boxes, lo, hi)
+        x, old = first * FRAME * SPEED / HZ, (int(best[first - 1]), int(best[first - 2]))
+        for end in (far + 230, far + 100):
+            presses, _, ok = plan(boxes, end, s, x, keep=300, old=old)
+            if ok:
+                break
+        if ok and more:
+            more -= 1
+        elif ok:
+            return first, presses, path_of(s, first, presses, old[0], boxes, lo, hi)
     return None
+
+
+def path_of(s, first, presses, before, boxes, lo, hi):
+    """Height, speed, mode and upside down after every frame of a plan, for steering the ship."""
+    q, out = s.copy(), np.zeros((len(presses), 5), np.float32)
+    for i, p in enumerate(presses):
+        b = presses[i - 1] if i else before
+        for j in range(FRAME):
+            keep = q.copy()
+            if step(q, ((first + i) * FRAME + j + 1) * SPEED / HZ, int(p if j >= SPREAD else b), boxes, lo, hi) <= 0:
+                q[:] = keep
+        out[i] = q[Y], q[VY], q[MODE], q[FLIP], 1
+    return out
 
 
 def dreamer(name, jobs):
@@ -324,14 +351,15 @@ def planner(name, seed, log, memory, jobs):
                         redo = max(redo, far - x + 300) if x < start else redo
                     print(f"died at {x:.0f}, height {path[-1, 1]:.0f}; furthest {far:.0f}, tries there {stuck}; "
                           f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times; "
-                          f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}", file=out, flush=True)
+                          f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
+                          + ("; late ones: picture {:.0f} ms old, map {:.0f} ms, plan {:.0f} ms".format(*np.median(slow, 0)[1:]) if slow else ""), file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
                 body, used, ways = None, -1, None
                 known = level.part(0, far + 330)
                 raw, back = (known.boxes(), known.boxes(True)), None
                 for exp.most in MOST:               # as careful as possible, but there must be a way
                     known = exp.fix(raw[0]), exp.fix(raw[1])
-                    back = turn_back(whole, known[0], far, stuck // 2 % 6, 2000 if exp.most == MOST[-1] else 800)
+                    back = turn_back(whole, best, known[0], far, stuck % 6, 2000 if exp.most == MOST[-1] else 800)
                     if back or not whole:
                         break
                 jobs.put((*known, far + 230))
@@ -344,10 +372,17 @@ def planner(name, seed, log, memory, jobs):
                 time.sleep(0.002)
                 continue
             tries, body, last = n[ATTEMPT], Body(), 0
-            misses, ms, plans, late = [], [], 0, 0
-            start = max(0.0, far - max(back or 300 * (1 + stuck // 2 % 6), redo))
+            misses, ms, plans, late, slow, hurry = [], [], 0, 0, [], False
+            start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
             lost, left, same, rejoined = 0, None, 0, 0
             lead, trail = sh.press.copy(), flown        # the buttons to repeat, and their path
+            if back and ways is None and stuck % 3 < 2 and (not redo or stuck % 2 == 0):    # it knows a way past the crash
+                first, new, way = back
+                trail = flown.copy()
+                for to, part in ((lead, new), (trail, way), (sh.press, new), (sh.want, way)):
+                    to[first:first + len(new)] = part
+                route, start = (first + len(new)) * FRAME * SPEED / HZ, 0.0
+                start = max(route - 250, first * FRAME * SPEED / HZ)
             if ways is not None:                        # follow the careful route, then plan while playing
                 sh.want[:] = trail = ways
                 start = max(0.0, min(route, far + 60) - 300 * (1 + stuck // 2 % 4))
@@ -363,12 +398,12 @@ def planner(name, seed, log, memory, jobs):
         if k <= body.k or np.isnan(row):
             continue
         x = k * SPEED / HZ
-        sight, keep, wide = n[S_SIGHT], 160, 460
+        sight, keep, wide, wait = n[S_SIGHT], 160, 460, LATE
         if x + SIGHT < far:                 # it has been here before: look further ahead, from memory
-            sight, keep, wide = max(sight, min(far + 200, x + KNOWN + 40)), 80, KNOWN + 160
+            sight, keep, wide, wait = max(sight, min(far + 200, x + KNOWN + 40)), MANY, KNOWN + 260, CALM
         window = level.part(max(x - 120, 0), x + wide)
-        both = []
-        for sure in (False, True):
+
+        def known_boxes(sure=False):
             b = exp.fix(window.boxes(sure))
             if stuck:                       # maybe something near the stuck place is not really there
                 share = (0.1, 0.25, 0.5)[stuck % 3]
@@ -377,8 +412,9 @@ def planner(name, seed, log, memory, jobs):
                     key = (int(b[i, 0]), round(b[i, 1] / 20), round(b[i, 2] / 20))
                     near[i] = forget.setdefault(key, rng.random() < share)
                 b = b[~near]
-            both.append(b)
-        boxes = both[0]
+            return b
+
+        boxes = known_boxes()
         lo, hi = index(boxes, x + wide, x)
         y = (floor - row) / PX
         s = body.s
@@ -416,7 +452,9 @@ def planner(name, seed, log, memory, jobs):
                 continue
         else:
             same = 0
-        first = k // FRAME + LATE
+        # after a plan that came too late, give the next one more time
+        first, mapped = k // FRAME + wait + (4 if hurry else 0), time.perf_counter()
+        hurry = False
         ahead = body.forward(first * FRAME, sh.press, boxes, lo, hi, s.copy())
         x1 = first * FRAME * SPEED / HZ
         old = (int(sh.press[first - 1]), int(sh.press[first - 2]))
@@ -424,22 +462,14 @@ def planner(name, seed, log, memory, jobs):
         if view < 60:
             late += 1
             continue
-        presses = decide_seen(both[0], both[1], x1, ahead, view, keep, old)
+        presses = decide_seen(boxes, lambda: known_boxes(True), x1, ahead, view, keep, old)
         if not len(presses):
             presses = np.array([int(tries) // 2 % 2] * 8, np.int8)
         if (time.perf_counter() - n[ZERO]) * HZ > (first - 1) * FRAME:      # too slow this time
-            late += 1
+            late, hurry = late + 1, True
+            slow.append((x, (begun - t) * 1000, (mapped - begun) * 1000, (time.perf_counter() - mapped) * 1000))
             continue
-        # the path that belongs to these buttons, for steering the ship
-        q, wants = ahead.copy(), np.zeros((len(presses), 5), np.float32)
-        for i, p in enumerate(presses):
-            b = presses[i - 1] if i else old[0]
-            for j in range(FRAME):
-                keep = q.copy()
-                if step(q, x1 + (i * FRAME + j + 1) * SPEED / HZ, int(p if j >= SPREAD else b), boxes, lo, hi) <= 0:
-                    q[:] = keep
-            wants[i] = q[Y], q[VY], q[MODE], q[FLIP], 1
-        sh.want[first:first + len(presses)] = wants
+        sh.want[first:first + len(presses)] = path_of(ahead, first, presses, old[0], boxes, lo, hi)
         sh.press[first:first + len(presses)] = presses
         sh.press[first + len(presses):first + len(presses) + 60] = 0
         plans += 1
@@ -620,7 +650,9 @@ def main():
                         new = 1 - np.exp((last - t) / 0.026)    # by time: pictures do not come evenly
                         speed += new * ((y - height) / max((t - last) * HZ * K, 1e-3) - speed)
                         height = y
-                        keys.set(bool(steer(y, speed, w[0], w[1], w[3])))
+                        # where it will be when the button works, not where it was in the picture
+                        soon = y + speed * K * ((time.perf_counter() - t) * HZ + LAG)
+                        keys.set(bool(steer(soon, speed, w[0], w[1], w[3])))
                     else:
                         if row is not None:
                             height = (n[S_FLOOR] - row) / PX

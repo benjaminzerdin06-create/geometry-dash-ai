@@ -13,6 +13,8 @@ A, B = 130, 620                 # columns compared, in the half-size picture
 ME = (208, 262)                 # the player's columns: it falls while the scenery stands still
 MOST = 70                       # half-size rows that the camera can move between compared pictures
 EDGE = 40                       # rows at the top and bottom that are not looked for in the older picture
+TOP, BOTTOM, SLOW = 200, 460, 8  # on foot the camera moves when the player is outside these rows
+DOUBT = 100                     # rows that the plan and that rule may disagree
 EMPTY = 0.004                   # with less scenery than this, a comparison says nothing
 STILL = 0.0004                  # how much a still camera is preferred when unsure
 
@@ -57,6 +59,8 @@ class Camera:
         self.ground = 0             # pictures in a row that showed the ground
         self.wrong = []             # how far off recent lines were
         self.me = None              # the player's row and height in the older picture
+        self.rule = (REST, None)    # the floor's row by the camera's own rule, and where that was
+        self.stood = None           # since where the player stands still at the bottom of the screen
         self.blind = False          # nothing to see: the height comes from the planned jump
 
     def see(self, half, x, row=None, height=None):
@@ -81,6 +85,12 @@ class Camera:
             self.blind = me is not None and self.me is not None and much < EMPTY
             if self.blind:
                 self.floor += me[0] - self.me[0] + 2.25 * (me[1] - self.me[1])
+                follow = self.rule[0]
+                if self.rule[1] is not None:        # something unplanned may have happened
+                    push = max(TOP - me[0], 0) - max(me[0] - BOTTOM, 0)
+                    follow = max(follow + push * (1 - (1 - 1 / SLOW) ** ((x - self.rule[1]) / 5.19)), REST)
+                    if abs(self.floor - follow) > DOUBT:
+                        self.floor = follow
             elif dx >= 0 and len(cols) > 150 and much > 0.002:
                 then = np.pad(before[:, cols + dx], ((MOST - EDGE,) * 2, (0, 0)))
                 score = cv2.matchTemplate(then, now, cv2.TM_CCORR_NORMED)[:, 0]
@@ -97,6 +107,15 @@ class Camera:
             self.old, self.me = (new, x), me
             self.correct(half)
             self.base = self.floor
+        # on foot the camera follows the player down until it rests, so who stands there is on the ground
+        if me is None or abs(me[0] - (REST - 15 * 2.25)) > 3:
+            self.stood = None
+        elif self.stood is None or x < self.stood:
+            self.stood = x
+        elif x - self.stood > 47 and abs(self.floor - REST) > 25:
+            self.floor = self.base = REST
+            self.old, self.me, self.blind, self.wrong = (new, x), me, False, []
+        self.rule = (follow if self.blind else self.floor, x)
         return self.floor
 
     def nudge(self, rows):

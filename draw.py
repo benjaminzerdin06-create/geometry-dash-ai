@@ -126,6 +126,9 @@ def tiled(p, left, top, h, w):
     return out
 
 
+SOIL = 0.35                     # how strong the pattern of the ground is
+
+
 def tinted(picture, ink):
     """The picture times a colour."""
     return cv2.multiply(picture, (*map(float, ink), 0.0))
@@ -200,9 +203,10 @@ class Scene:
         bright = cv2.threshold(cv2.min(cv2.min(b, g), r) - 200, 0, 0, cv2.THRESH_TOZERO)[1]
         glow = cv2.GaussianBlur(bright, (0, 0), 2.5) * np.float32(rng.uniform(1, 5))
         canvas = cv2.merge((b + glow, g + glow, r + glow))
-        if line < 360:
-            top = max(int(round(line)), 0)
+        top = max(int(round(line)), 0)
+        if top < 360:
             soil = tiled(ground[rng.integers(len(ground))], x * PX, 0, 360 - top, 640)
+            soil = soil * SOIL + soil.mean() * (1 - SOIL)       # the game shades it, so its pattern is faint
             canvas[top:] = tinted(soil, colour(rng, 0.25) * 255)
             canvas[top:top + 1] = 255
         self.player(canvas, rng, row)

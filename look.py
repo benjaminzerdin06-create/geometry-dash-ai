@@ -40,7 +40,10 @@ def roomy(boxes, margin, ship=False):
 
 
 def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
-    """Like decide, but if everything ahead looks blocked, ignores what might be a mistake."""
+    """Like decide, but if everything ahead looks blocked, ignores what might be a mistake.
+
+    sure = the map without what might be a mistake, or a function that makes it.
+    """
     if state[MODE] == SHIP:
         for room in ROOM:
             presses = decide(roomy(boxes, room, True), x, state, ahead, keep // 2, old)
@@ -48,7 +51,7 @@ def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
                 return presses
     presses = decide(boxes, x, state, ahead, keep, old)
     if len(presses) * FRAME * SPEED / HZ < ahead - 10:
-        other = decide(sure, x, state, ahead, keep, old)
+        other = decide(sure() if callable(sure) else sure, x, state, ahead, keep, old)
         if len(other) > len(presses):
             return other
     return presses
