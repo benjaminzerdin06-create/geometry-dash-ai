@@ -9,13 +9,14 @@ import numpy as np
 REST = 514.7                    # the floor's row (720p) at the start of every level
 TILE = 67.5                     # rows per 30 units
 STEP = 24                       # units between compared pictures
-A, B = 130, 620                 # columns compared, in the half-size picture
+A, B = 60, 620                  # columns compared, in the half-size picture
 ME = (208, 262)                 # the player's columns: it falls while the scenery stands still
 MOST = 70                       # half-size rows that the camera can move between compared pictures
 EDGE = 40                       # rows at the top and bottom that are not looked for in the older picture
 TOP, BOTTOM, SLOW = 200, 450, 10 # on foot the camera moves when the player is outside these rows
 DOUBT = 100                     # rows that the plan and that rule may disagree
-EMPTY = 0.004                   # with less scenery than this, a comparison says nothing
+EMPTY = 0.002                   # with less scenery than this, a comparison says nothing
+HARD = 150                      # weaker edges can be the background, which hardly moves with the level
 STILL = 0.0004                  # how much a still camera is preferred when unsure
 
 
@@ -71,7 +72,8 @@ class Camera:
         """
         me = None if row is None or height is None or np.isnan(row + height) else (row, height)
         self.blind = False
-        new = outline(half)
+        soft = outline(half)
+        new = np.where(soft < HARD, 0, soft)
         self.floor = self.base
         if self.old is not None:
             before, x0 = self.old
@@ -91,7 +93,7 @@ class Camera:
                     follow = max(follow + push * (1 - (1 - 1 / SLOW) ** ((x - self.rule[1]) / 5.19)), REST)
                     if abs(self.floor - follow) > DOUBT:
                         self.floor = follow
-            elif dx >= 0 and len(cols) > 150 and much > 0.002:
+            elif dx >= 0 and len(cols) > 150 and much >= EMPTY:
                 then = np.pad(before[:, cols + dx], ((MOST - EDGE,) * 2, (0, 0)))
                 score = cv2.matchTemplate(then, now, cv2.TM_CCORR_NORMED)[:, 0]
                 lag = np.arange(len(score)) - MOST
@@ -105,7 +107,7 @@ class Camera:
                     self.floor -= 2 * (lag[k] + np.clip(part, -0.5, 0.5))
         if self.old is None or x - self.old[1] >= STEP:
             self.old, self.me = (new, x), me
-            self.correct(half)
+            self.correct(half, soft)
             self.base = self.floor
         # on foot the camera follows the player down until it rests, so who stands there is on the ground
         if me is None or abs(me[0] - (REST - 15 * 2.25)) > 3:
@@ -121,12 +123,12 @@ class Camera:
     def nudge(self, rows):
         self.base += rows
 
-    def correct(self, half):
+    def correct(self, half, soft):
         bright = (half[:, 150:490:3, :3].min(2) > 185).mean(1)
         rows = 2 * np.nonzero(bright > 0.42)[0] + 1.0
         # the ground itself: a line at the resting place with nothing drawn below it
         ground = np.abs(rows - REST) < 4
-        below = self.old[0][264:, 150:490]
+        below = soft[264:, 150:490]
         self.ground = self.ground + 1 if ground.any() and (below > 0).mean() < 0.02 else 0
         if self.ground >= 3:
             self.floor = REST

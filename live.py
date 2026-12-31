@@ -611,7 +611,8 @@ def planner(name, seed, log, memory, crashes, found):
             s[MODE] = CUBE
         miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
         misses.append(abs(miss))
-        body.states.append((x, s[Y], s[VY], s[MODE], s[FLIP]))
+        # if the physics got it wrong here, the route to repeat should hold what was seen
+        body.states.append((x, s[Y] if abs(s[Y] - y) < 8 else y, s[VY], s[MODE], s[FLIP]))
         body.whole.append((x, s.copy()))
         if s[MODE] != SHIP and s[GROUND] and 1 < abs(miss) < 14:
             n[FIX] = -0.3 * miss * PX

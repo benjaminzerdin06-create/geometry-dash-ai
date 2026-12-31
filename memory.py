@@ -13,6 +13,16 @@ EDGES = ((COLS[:-1] + COLS[1:] + 1) / 2 - PLAYER) / UNIT       # the lines betwe
 R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
 
+def gate(left, cx, cy, action, wide, high):
+    """The box of a portal around cx, cy that covers wide x high squares on the map."""
+    w, h = (25, 75) if action >= 10 else (34, 86)       # those for gravity are smaller
+    if wide > high:                                     # it lies on its side
+        w, h = h, w
+        if wide * CELL < w - 10:                        # its right part is not in view yet
+            cx = left + w / 2
+    return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+
+
 class Map:
     begin = 0                   # where this map starts, in units
 
@@ -131,13 +141,13 @@ class Map:
                         rows.append([SOLID, (l + u) * CELL, (d + r) * CELL, (l + e) * CELL, (d + r + 1) * CELL, 0, 0])
         votes = self.sum.copy()
         for kind, first, last, w, h, least in ((HAZARD, 2, 2, 6, 12, 3), (PORTAL, 3, 7, 34, 86, 20),
-                                               (PAD, 8, 10, 25, 5, 8), (ORB, 11, 13, 36, 36, 22)):
+                                               (PAD, 8, 10, 25, 5, 6), (ORB, 11, 13, 36, 36, 22)):
             some = ((lab >= first) & (lab <= last)).astype(np.uint8)
             if kind != HAZARD:                          # join the parts of one object
                 some = cv2.morphologyEx(some, cv2.MORPH_CLOSE, np.ones((5, 3), np.uint8))
             n, which, stat, mid = cv2.connectedComponentsWithStats(some, connectivity=8)
             for j, ((l, d, ww, hh, area), (cx, cy)) in enumerate(zip(stat[1:], mid[1:]), 1):
-                if area < least * (2 if sure else 1) or (sure and kind == HAZARD and min(ww, hh) < 2):
+                if area < least * (2 if sure and kind != PAD else 1) or (sure and kind == HAZARD and min(ww, hh) < 2):
                     continue
                 if kind == HAZARD and d and d + hh < HIGH and min(
                         (lab[d - 1, l:l + ww] == 1).mean(), (lab[d + hh, l:l + ww] == 1).mean()) > 0.6:
@@ -176,12 +186,15 @@ class Map:
                     l, r, d, u = l * CELL + 3, (l + ww) * CELL - 3, d * CELL + 2, (d + hh) * CELL - 2
                 else:
                     cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
+                    if kind == PORTAL:
+                        for act in (action, twin):
+                            if act is not None:
+                                rows.append([kind, *gate(l * CELL, cx, cy, act, ww, hh), act, cy])
+                        continue
                     l, r, d, u = cx - w / 2, cx + w / 2, cy - h / 2, cy + h / 2
                     if kind == PAD:
                         l, d, r, u = settle(l, d, r, u)
                 rows.append([kind, l, d, r, u, action, (d + u) / 2])
-                if twin is not None:
-                    rows.append([kind, l, d, r, u, twin, (d + u) / 2])
         # a floor that was off the screen, or might have spikes, counts as deadly
         p = np.exp(self.sum[:2] / np.maximum(self.seen[:2], 1)[..., None])
         risky = (self.seen[:2].sum(0) == 0) | (p[..., 2].max(0) > (0.45 if sure else 0.25))
@@ -189,8 +202,9 @@ class Map:
         for u, e in runs(risky):
             rows.append([HAZARD, u * CELL + 3, 0, max(e * CELL - 3, u * CELL + 4), 6, 0, 3])
         # the planner only looks at boxes that begin near the player, so cut up wide ones
-        rows = [[q[0], l, q[2], min(l + 60, q[3]), *q[4:]] if q[3] - q[1] > 60 else q
-                for q in rows for l in (np.arange(q[1], q[3], 60) if q[3] - q[1] > 60 else [q[1]])]
+        wide = [q[3] - q[1] > 60 and q[0] != PORTAL for q in rows]
+        rows = [[q[0], l, q[2], min(l + 60, q[3]), *q[4:]] if cut else q
+                for q, cut in zip(rows, wide) for l in (np.arange(q[1], q[3], 60) if cut else [q[1]])]
         rows.sort(key=lambda q: q[1])
         out = np.array(rows, np.float64).reshape(-1, 7)
         out[:, [1, 3]] += self.begin
