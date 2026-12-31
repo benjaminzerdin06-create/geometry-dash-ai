@@ -23,7 +23,7 @@ for i in (1, 2, 3, 4, 6, 7):         # 5 is only painted filling
 OBJECTS[40] = (SOLID, 30, 14, 0, 0)
 for i in (62, 65, 66, 68):          # thin platforms: middle, right end, left end, single
     OBJECTS[i] = (SOLID, 30, 16, 0, 0)
-for i in (69, 70, 71, 72, 73, 74, 75, 83, 94):
+for i in (69, 70, 71, 72, 74, 75, 83):       # 73 and 94 are painted filling, like 5
     OBJECTS[i] = (SOLID, 30, 30, 0, 0)
 OBJECTS[8] = (HAZARD, 6, 12, 0, 0)
 OBJECTS[39] = (HAZARD, 6, 5.6, 0, 0)
@@ -43,7 +43,7 @@ OBJECTS[141] = (ORB, 36, 36, 0, 1)
 OBJECTS[84] = (ORB, 36, 36, 0, 2)
 
 # Known to be decoration, colour changes, coins or mirror portals.
-IGNORED = {5, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 41,
+IGNORED = {5, 73, 94, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 41,
            45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 104, 105, 106,
            107, 142}
 

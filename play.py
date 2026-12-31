@@ -19,7 +19,7 @@ import numpy as np
 import win32gui
 
 from levels import HAZARD, SOLID, Level
-from sim import FRAME, HZ, SHIP, SPEED, SPREAD, plan, steer, trace
+from sim import FRAME, HZ, SHIP, SPEED, SPREAD, plan, steer, thrust, trace
 
 u32 = ctypes.windll.user32
 TITLE = "Geometry Dash"
@@ -79,15 +79,14 @@ class Eyes(threading.Thread):
     def player(f):
         p = f[:, 436:504].astype(np.int16)
         green = (p[..., 1] > 240) & (abs(p[..., 2] - 125) < 14) & (p[..., 0] < 25)
-        cyan = (p[..., 1] > 240) & (p[..., 2] < 25) & (p[..., 0] > 240)
-        amount = (green | cyan).sum(1)
+        amount = green.sum(1)       # the outline is enough; scenery can share the cyan middle
         rows = np.nonzero(amount > 5)[0]
         if not len(rows):
             return None
         # the biggest unbroken group of rows is the player
         parts = np.split(rows, np.nonzero(np.diff(rows) > 12)[0] + 1)
         part = max(parts, key=lambda r: amount[r].sum())
-        if amount[part].sum() < 450 or part[-1] - part[0] > 105:
+        if amount[part].sum() < 300 or part[-1] - part[0] > 105:
             return None
         return (part[0] + part[-1]) / 2
 
@@ -204,6 +203,12 @@ def sync(eyes, first, limit=6.0):
     return None
 
 
+def level_view(f):
+    """True when the ship's floor and ceiling lines are at their resting places."""
+    lines = f[:, 300:980:4, :3].min(axis=2) > 190
+    return bool((lines[21:28].mean(1) > 0.3).any() and (lines[692:699].mean(1) > 0.3).any())
+
+
 def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
     eyes.mirror = eyes.turning = False
     got = sync(eyes, first)
@@ -211,7 +216,7 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
         return None
     zero, spread = got
     place.zero, place.log = zero, []
-    path, last, missing, gone = [], None, 0, 0
+    path, last, missing, gone, control = [], None, 0, 0, []
     shots = list(shots)
     frame_time = FRAME / HZ
     ship_since, height, speed, down = None, 0.0, 0.0, False
@@ -230,14 +235,18 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
         k = min(max(int((t - zero) * HZ), 0), len(want) - 1)
         if want[k, 4] == SHIP:
             if ship_since is None:
+                settled = False
                 ship_since, height, speed, before = t, want[k, 1], want[k, 3], t
             if t != last:
                 dt = (t - before) * HZ
                 before = t
                 height += speed * 54 / HZ * dt
-                speed += (want[k, 3] - speed) * 0.02
+                up = -1 if want[k, 6] else 1
+                speed += up * thrust(speed * up, keys.down) * dt
+                speed = min(max(speed * up, -6.4), 8.0) * up
                 # the camera needs a moment to settle after the portal
-                if row is not None and t - ship_since > 0.6:
+                settled = settled or t - ship_since > 1.5 or (t - ship_since > 0.3 and level_view(eyes.frame))
+                if row is not None and settled:
                     seen = want[k, 5] + (697.5 - row) / PX
                     miss = seen - height
                     height += 0.5 * miss
@@ -253,6 +262,8 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
         if t != last:
             last = t
             path.append((round((t - zero) * SPEED, 1), row))
+            if ship_since is not None:
+                control.append((path[-1][0], row, round(height, 1), round(speed, 2), int(keys.down)))
             missing = missing + 1 if row is None and eyes.still > 0.2 else 0
             if shots and path[-1][0] >= shots[0]:
                 PICTURES.append((path[-1][0], eyes.frame.copy()))
@@ -267,7 +278,7 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
     place.zero = None
     x = path[-missing - 1][0] if missing and len(path) > missing else path[-1][0]
     return {"x": x, "percent": round(100 * x / lv.end, 1), "spread_ms": round(spread * 1000, 2),
-            "path": path, "place": place.log}
+            "path": path, "place": place.log, "control": control}
 
 
 def timing(path, want, block=500):

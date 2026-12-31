@@ -35,3 +35,4 @@ py -3.12 -m venv .venv
 | Jumper | **beaten**, first attempt |
 | Time Machine | **beaten**, first attempt, with two coins |
 | Cycles | **beaten** |
+| xStep | **beaten** |

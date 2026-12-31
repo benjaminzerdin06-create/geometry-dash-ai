@@ -20,6 +20,7 @@ CELL = 30.0
 LATE = 10                       # steps a press may be late without failing
 FRAGILE = 400.0                 # cost of a spot where a small timing error is deadly
 WOBBLE = 4.0                    # how far off the ship may be when it turns back into a cube
+EDGE = 22                       # steps the cube should be able to stay where it lands
 SPREAD = 3                      # the planner also flies copies this many steps early and late
 
 
@@ -40,6 +41,14 @@ def index(boxes, end):
         if len(hit):
             lo[c], hi[c] = hit[0], hit[-1] + 1
     return lo, hi
+
+
+@njit(cache=True)
+def thrust(v, press):
+    """How much the ship's speed away from the ground changes in one step (measured in the game)."""
+    if press:
+        return (0.495 if v < 0 else 0.405) * K
+    return -0.322 * K
 
 
 @njit(cache=True)
@@ -77,10 +86,7 @@ def step(s, x, press, boxes, lo, hi):
         else:
             v = max(v - GRAVITY * 0.6 * K, -15.0)
     else:
-        falling = v < 0
-        a = -1.0 if press else (0.8 if falling else 1.2)
-        boost = 0.5 if press and falling else 0.4
-        v = min(max(v - GRAVITY * K * a * boost, -6.4), 8.0)
+        v = min(max(v + thrust(v, press), -6.4), 8.0)
     s[VY] = v * up
     s[Y] += s[VY] * K
     s[GROUND] = 0
@@ -175,7 +181,10 @@ def step(s, x, press, boxes, lo, hi):
             scale = 0.7 if mode == BALL else 1.0
             if act == 2:
                 s[FLIP] = 0.0 if s[FLIP] else 1.0
-                s[VY] = up * (JUMP * 0.8 if kind == 4 else 12.0) * scale * (-1 if kind == 4 else 1)
+                if kind == 4:       # pushed towards the new ground
+                    s[VY] = up * JUMP * (0.3 if mode == BALL else 0.8)
+                else:
+                    s[VY] = up * 12.0 * scale
             elif kind == 3:
                 s[VY] = up * (16.0 if act == 0 else 10.4) * (0.6 if mode == BALL else 1.0)
             else:
@@ -234,6 +243,12 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
                     total += 6.0 * (10 + s[SINCE])      # better to press well before an orb
                 if s[MODE] == SHIP:
                     total += 0.25 * s[VY] ** 2          # gentle flight leaves room to correct
+                if s[MODE] != SHIP and s[GROUND] and not was:
+                    edge = s.copy()                     # landing on the last bit of a block: risky
+                    for j in range(EDGE):
+                        if step(edge, x + (j + 1) * SPEED / HZ, 0, boxes, lo, hi) <= 0 or not edge[GROUND]:
+                            total += 100.0 * (EDGE - j) / EDGE
+                            break
                 if s[MODE] == CUBE and s[GROUND] and not was and 0 < s[SINCE] < 14:
                     total += 60.0 * (14 - s[SINCE]) / 14    # let go just before landing: risky
             for j in (0, 2):
