@@ -76,4 +76,4 @@ Two player-made levels were kept out of the training as a test:
 | Easy in the simulator, attempts needed | not beaten, best 55% | 7 to 8 |
 | Dreamland in the simulator, attempts needed | 8 to 10 | 3 to 5 |
 
-In the real game it has not beaten a level it had never seen yet. Its best so far is 98% of "Easy": the first try, knowing nothing about the level, got to 40%, and after about 25 more attempts it crashed into the very last spikes. With the eyes on the processor its best was 76%.
+In the real game it has not beaten a level it had never seen yet. Its best so far is 98% of "Easy": the first try, knowing nothing about the level, got to 40%, and after about 35 more attempts it crashed into the very last spikes. With the eyes on the processor its best was 76%.
