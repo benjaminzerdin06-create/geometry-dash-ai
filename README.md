@@ -54,16 +54,26 @@ py -3.12 -m venv .venv
 
 This one only uses the screen, so it does not need a level's file:
 
-1. **Seeing** (`see.py`, `teach.py`): a small network marks blocks, spikes, portals, pads and orbs in a picture. It learns from pictures recorded while the first AI plays.
+1. **Seeing** (`see.py`, `teach.py`, `teach_gpu.py`): a network marks blocks, spikes, portals, pads and orbs in a picture. It learns from pictures recorded while the first AI plays. The one in `teach_gpu.py` trains and runs on an NVIDIA graphics card. `teach.py` has a smaller one for the processor.
 2. **Following the camera** (`camera.py`): works out how high the camera is from the scenery and the floor's line.
 3. **Remembering** (`memory.py`): joins many pictures into a map of the level.
 4. **Deciding** (`look.py`): plans the next second of play again and again.
 5. **Learning** (`learn.py`): every attempt corrects the map. Where it crashed there must be something deadly, and where it passed there can't be. Between attempts it plans one careful route through everything it knows.
-6. **Playing** (`live.py`): does all of this in the real game, in four small programs side by side. It uses the processor only, not the graphics card.
+6. **Playing** (`live.py`): does all of this in the real game, in four small programs side by side.
 
 ```
-.venv\Scripts\python teach.py --out eyes.npz                 # train its eyes on your recordings
-.venv\Scripts\python live.py --eyes eyes.npz --seconds 300   # start a level in the game first
+.venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu130
+.venv\Scripts\python teach_gpu.py --minutes 1.5 --out eyes_gpu.pt    # train its eyes on your recordings
+.venv\Scripts\python live.py --eyes eyes_gpu.pt --seconds 300        # start a level in the game first
 ```
 
-In the simulator it beats player-made levels it was never trained on. In the real game its best so far is 76% of "Easy", a player-made level it had never seen.
+Two player-made levels were kept out of the training as a test:
+
+| Never seen in training | Eyes on the processor | Eyes on the graphics card |
+| --- | --- | --- |
+| Easy: spikes found / really spikes | 80% / 45% | 86% / 68% |
+| Dreamland: spikes found / really spikes | 78% / 53% | 89% / 71% |
+| Easy in the simulator, attempts needed | not beaten, best 55% | 7 to 8 |
+| Dreamland in the simulator, attempts needed | 8 to 10 | 4 to 6 |
+
+In the real game its best so far, with the eyes on the processor, is 76% of "Easy", a player-made level it had never seen.

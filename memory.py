@@ -32,11 +32,14 @@ class Map:
         ux = x + (C0 + 0.5 - PLAYER) / UNIT
         uy = (floor * H / 720 - R0 - 0.5) / UNIT
         use = (uy > 0) & (uy < HIGH * CELL) & (ux > 0) & (abs(ux - x) > 25)   # not the player itself
-        if turn is not None:            # to be quick: every second spot, and only ahead
+        if hasattr(net, "scan"):        # the big network on the graphics card sees the whole picture at once
+            p = np.exp(net.scan(picture)[use])
+        elif turn is not None:          # to be quick: every second spot, and only ahead
             use &= (ux > x + 25) & ((R0 // 2 + C0 // 2 + turn) % 2 == 0)
-        z = net.run(patches(shrink(picture), R0[use], C0[use]))[-1]
-        z -= z.max(1, keepdims=True)
-        p = np.exp(z)
+        if not hasattr(net, "scan"):
+            z = net.run(patches(shrink(picture), R0[use], C0[use]))[-1]
+            z -= z.max(1, keepdims=True)
+            p = np.exp(z)
         p = np.log(p / p.sum(1, keepdims=True) + 0.02)
         r, c = (uy[use] // CELL).astype(int), (ux[use] // CELL).astype(int)
         np.add.at(self.sum, (r, c), p)

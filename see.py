@@ -26,6 +26,11 @@ def shrink(picture):
     return cv2.resize(picture[..., :3], (W, H), interpolation=cv2.INTER_AREA)
 
 
+def ready(picture):
+    """The part of a picture that the big network looks at: a pixel is 1.25 units, a spot 4 x 4 pixels."""
+    return cv2.resize(picture[..., :3], (2 * W, 2 * H), interpolation=cv2.INTER_AREA)[2 * ROWS[0]:, 2 * COLS[0]:]
+
+
 def truth(boxes, x, floor):
     """The right labels for a picture, from the level map. floor is the floor's row in 720p."""
     out = np.zeros((len(ROWS), len(COLS)), np.uint8)
@@ -119,6 +124,16 @@ class Net:
         net.w = [d[f"w{i}"].astype(np.float32) for i in range(n)]
         net.b = [d[f"b{i}"] for i in range(n)]
         return net
+
+
+def load(path):
+    """Opens trained eyes: .pt files are the big network, which runs on the graphics card."""
+    if str(path).endswith(".pt"):
+        from teach_gpu import Seer
+        return Seer(path)
+    net = Net.load(path)
+    net.run(np.zeros((9, len(net.w[0])), np.float32))
+    return net
 
 
 def look(net, picture):

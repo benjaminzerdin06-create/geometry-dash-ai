@@ -13,7 +13,7 @@ import numpy as np
 
 from levels import HAZARD, PAD, SOLID, Level
 from look import AHEAD, EVERY, decide_seen
-from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, start_state, step
+from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, plan, start_state, step
 
 BACK = 200.0                    # units before a crash where planning starts again
 
@@ -30,6 +30,7 @@ class Experience:
         self.rng = np.random.default_rng(0)
         self.deaths = []                    # x, y of every crash
         self.safe = np.zeros((0, 2))        # x, y passed alive
+        self.maybe = []                     # x, y, attempt of every unexpected throw
         self.pads = []                      # jump pads it noticed because it was thrown up
 
     def doubt(self, boxes, x, share):
@@ -54,8 +55,10 @@ class Experience:
                 inside = (x + r > b[1]) & (x - r < b[3]) & (y + r > b[2]) & (y - r < b[4])
                 keep[i] = not inside.any()
             out = out[keep]
-        if self.pads:
-            out = np.vstack([out, self.pads])
+        seen = out[out[:, 0] == PAD]            # a pad on the map explains it already
+        pads = [p for p in self.pads if not ((abs(seen[:, 1] - p[1]) < 45) & (abs(seen[:, 2] - p[2]) < 50)).any()]
+        if pads:
+            out = np.vstack([out, pads])
             out = out[np.argsort(out[:, 1], kind="stable")]
         new, plain = [], out
         for x, y in self.deaths:
@@ -113,7 +116,12 @@ class Experience:
     def bounce(self, x, y, speed, flipped):
         """Thrown up without pressing: there must be a jump pad here."""
         kind = min(((16.0, 0), (10.4, 1)), key=lambda q: abs(q[0] - speed))[1]
-        if any(abs(p[1] + 12.5 - x) < 40 and abs(p[6] - y) < 30 for p in self.pads):
+        if x < 100 or any(abs(p[1] + 12.5 - x) < 40 and abs(p[6] - y) < 30 for p in self.pads):
+            return
+        # it could be a mistake: only believe it when a second attempt was thrown up here too
+        before = [q for q in self.maybe if abs(q[0] - x) < 25 and abs(q[1] - y) < 25]
+        self.maybe.append((x, y, len(self.deaths)))
+        if not any(q[2] != len(self.deaths) for q in before):
             return
         edge = y + 13 if flipped else y - 13
         self.pads.append([PAD, x, edge - 2, x + 25, edge + 2, kind, edge])
@@ -141,10 +149,18 @@ def train(true, end, exp, attempts=100, seconds=50, say=print, keep=200):
             sure = exp.doubt(sure, far, share)
         s, x, path, played, alive = start_state(), 0.0, [], [], True
         start = max(0.0, far - BACK * (1 + stuck // 3 % 5))      # keep what worked, go back further when stuck
+        known = best
+        if stuck % 3 == 2:                      # the mistake may be far back: plan the whole known part again
+            for b in (exp.fix(exp.boxes), exp.fix(exp.sure)):
+                b = b[b[:, 1] < far + 330]
+                route, reached, ok = plan(b, far + 230, keep=600)
+                if ok:
+                    known, start = route.tolist(), far - 60
+                    break
         while alive and x < end - 340:
             i = len(played)
-            if x < start and i < len(best):
-                presses = best[i:i + EVERY]
+            if x < start and i < len(known):
+                presses = known[i:i + EVERY]
             else:
                 presses = decide_seen(boxes, sure, x, s, AHEAD, keep)[:EVERY]
                 if not len(presses):                    # it sees no way out: try anyway

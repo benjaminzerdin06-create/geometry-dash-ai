@@ -66,12 +66,11 @@ class Shared:
 def seer(name, eyes):
     """Follows the camera's height and builds the map."""
     from camera import Camera
-    from see import Net
+    from see import load
     cv2.setNumThreads(1)
-    sh, net = Shared(name), Net.load(eyes)
+    sh, net = Shared(name), load(eyes)
     n, level = sh.n, sh.map()
     attempt, last, turn = -1, 0, 0
-    net.run(np.zeros((9, len(net.w[0])), np.float32))
     n[READY] = 1
     while not n[QUIT]:
         if n[SEQ] == last or not n[ALIVE]:
@@ -109,6 +108,17 @@ class Body:
     def __init__(self):
         self.s, self.k = start_state(), 0
         self.seen, self.odd, self.path = [], 0, []
+        self.states = []                # x, height, vertical speed, mode, upside down, standing
+
+    def flown(self, end):
+        """The path it really took, as something to follow next time."""
+        q = np.array([v for v in self.states if v[0] <= end])
+        out = np.zeros((FRAMES, 5), np.float32)
+        x = ((np.arange(FRAMES) + 1) * FRAME + SPREAD - 1) * SPEED / HZ
+        i = np.clip(np.searchsorted(q[:, 0], x), 0, len(q) - 1)
+        out[:] = np.column_stack([np.interp(x, q[:, 0], q[:, 1]), np.interp(x, q[:, 0], q[:, 2]), q[i, 3], q[i, 4], x <= end])
+        out[x > end] = 0
+        return out
 
     @property
     def x(self):
@@ -218,19 +228,19 @@ def planner(name, seed, log, memory, jobs):
                 if len(path) > 8:
                     exp.add(path, True)         # only real sightings: a line between them could cut a corner
                     if x > far + 20:
-                        far, stuck, redo, best, flown = x, 0, 0.0, sh.press.copy(), sh.want.copy()
+                        far, stuck, redo, best, flown = x, 0, 0.0, sh.press.copy(), body.flown(x - 20)
                     else:
                         stuck += 1
                         redo = max(redo, far - x + 300) if x < start else redo
                     print(f"died at {x:.0f}, height {path[-1, 1]:.0f}; furthest {far:.0f}, tries there {stuck}; "
-                          f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}; "
+                          f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times; "
                           f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms", file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
                 body, used, ways = None, -1, None
                 known = level.part(0, far + 330)
                 jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
             # repeating what worked is the most reliable; when that stays stuck, try a whole new route
-            if stuck % 6 == 5 and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries:
+            if stuck % 3 == 2 and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries:
                 used, route = n[D_NEW], n[D_END]        # a new careful route is ready
                 sh.press[:], ways = sh.dream, sh.dwant.copy()
             if n[ATTEMPT] == tries or not n[ALIVE]:
@@ -239,7 +249,7 @@ def planner(name, seed, log, memory, jobs):
             tries, body, last = n[ATTEMPT], Body(), 0
             misses, ms, plans, late = [], [], 0, 0
             start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
-            lost, left = 0, None
+            lost, left, same, rejoined = 0, None, 0, 0
             if ways is not None:                        # follow the careful route, then plan while playing
                 sh.want[:] = ways
                 start = max(0.0, min(route, far + 60) - 300 * (1 + stuck // 2 % 4))
@@ -275,6 +285,7 @@ def planner(name, seed, log, memory, jobs):
             s[MODE] = CUBE
         miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
         misses.append(abs(miss))
+        body.states.append((x, s[Y], s[VY], s[MODE], s[FLIP]))
         if s[MODE] != SHIP and s[GROUND] and 1 < abs(miss) < 14:
             n[FIX] = -0.3 * miss * PX
         w = sh.want[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
@@ -282,7 +293,20 @@ def planner(name, seed, log, memory, jobs):
             lost = lost + 1 if w[4] and abs(w[0] - y) > (30 if w[2] == SHIP else 14) else 0
             if lost >= 4:                               # off that path: improvise from here
                 start, left = 0.0, (round(x), round(y), round(float(w[0])))
+                same = 0
             continue
+        # back on the path that worked, standing in the same place: go on repeating
+        f = flown[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
+        if left and ways is None and f[4] and x < far - 400 and f[2] == s[MODE] != SHIP and s[GROUND] and abs(f[0] - y) < 4 and abs(f[1]) < 0.5:
+            same += 1
+            i = k // FRAME + 3
+            if same >= 3 and not best[i - 3:i + 1].any() and not sh.press[i - 3:i + 1].any():
+                sh.press[i:], sh.want[i:] = best[i:], flown[i:]
+                start, lost, left = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo)), 0, None
+                rejoined += 1
+                continue
+        else:
+            same = 0
         first = k // FRAME + LATE
         ahead = body.forward(first * FRAME, sh.press, boxes, lo, hi, s.copy())
         x1 = first * FRAME * SPEED / HZ
@@ -374,7 +398,7 @@ def main():
     from play import Eyes, H, Keys, Stop, TITLE, W, check
     import win32gui
     a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    a.add_argument("--eyes", default="eyes.npz")
+    a.add_argument("--eyes", default="eyes_gpu.pt")
     a.add_argument("--attempts", type=int, default=20)
     a.add_argument("--seconds", type=float, default=60)
     a.add_argument("--log", default="live_log.txt")

@@ -11,7 +11,7 @@ import cv2
 import numpy as np
 
 from levels import SOLID, Level
-from see import COLS, NAMES, ROWS, H, Net, W, even, pieces, truth
+from see import COLS, NAMES, ROWS, H, Net, W, even, pieces, ready, truth
 
 HERE = Path(__file__).parent
 
@@ -63,6 +63,23 @@ def floors(lv, pictures, notes, want):
         if near and abs(out[i] - out[i - 1]) > 25 and abs(out[i + 1] - out[i - 1]) < 10:
             out[i] = np.nan
     return out
+
+
+def prepare(level):
+    """Small pictures and their labels, kept on disk because working them out takes a while."""
+    cv2.setNumThreads(2)
+    path = HERE / "data" / "small" / f"{level}.npz"
+    source = HERE / "data" / f"{level}.npz"
+    if not path.exists() or path.stat().st_mtime < source.stat().st_mtime:
+        d = np.load(source)
+        pictures, notes, want = d["pictures"], d["notes"], d["want"]
+        lv = Level(level)
+        where = floors(lv, pictures, notes, want)
+        good = np.nonzero(~np.isnan(where))[0]
+        path.parent.mkdir(exist_ok=True)
+        np.savez(path, x=np.stack([ready(pictures[i]) for i in good]),
+                 y=np.stack([truth(lv.boxes, notes[i, 0], where[i]) for i in good]))
+    return level
 
 
 def spots(level, each):
