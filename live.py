@@ -167,6 +167,7 @@ class Body:
         self.since = 0                  # step since when it moves this way
         self.entered = 0.0              # x where the way of moving changed last
         self.rows = []                  # step, the floor's row on the screen
+        self.rest = None                # where that row is while the camera rests, and x where this part began
 
     def flown(self, end, before):
         """The path it really took, as something to follow next time. before = the path it followed."""
@@ -251,20 +252,23 @@ class Body:
         if len(ks) < 5 or ks[-1] - ks[0] < 45 or np.ptp(ys) < 20:
             return False
         self.asked = k
-        planned = np.array([press[max(q - SPREAD, 0) // FRAME] for q in range(int(ks[0]), k)], np.int64)
         ship, best = s[MODE] == SHIP, (1.8, None)
-        now = chase(ks, ys, s[FLIP], s[SMALL]) if ship else retrace(ks, ys, s[MODE], s[FLIP], planned, boxes, lo, hi, s[SMALL])[0]
+        if self.did is not None:                # what the button really did
+            keys = np.array(self.did[int(ks[0]):k], np.int64)
+        else:
+            keys = np.array([press[max(q - SPREAD, 0) // FRAME] for q in range(int(ks[0]), k)], np.int64)
+        now = retrace(ks, ys, s[MODE], s[FLIP], keys, boxes, lo, hi, s[SMALL])[0]
+        if ship:
+            now = min(now, chase(ks, ys, s[FLIP], s[SMALL]))
         if now < 4:
             return False
-        # a ship is steered, so what the button did is only known when it thought to be something else
-        for keys in ((0 * planned, 0 * planned + 1) if ship else (planned,)):
-            for mode, flip, small in itertools.product((CUBE, SHIP, BALL, UFO), (0.0, 1.0), (0.0, 1.0)):
-                if (mode, flip, small) == (s[MODE], s[FLIP], s[SMALL]) or ship and mode == SHIP:
-                    continue
-                off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small)
-                off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode in (BALL, UFO)) + 0.5 * (small != s[SMALL])     # the usual things first
-                if off < best[0] and (end[MODE], end[FLIP], end[SMALL]) == (mode, flip, small):
-                    best = off, end
+        for mode, flip, small in itertools.product((CUBE, SHIP, BALL, UFO), (0.0, 1.0), (0.0, 1.0)):
+            if (mode, flip, small) == (s[MODE], s[FLIP], s[SMALL]) or ship and mode == SHIP and flip == s[FLIP]:
+                continue
+            off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small)
+            off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode in (BALL, UFO)) + 0.5 * (small != s[SMALL])     # the usual things first
+            if off < best[0] and (end[MODE], end[FLIP], end[SMALL]) == (mode, flip, small):
+                best = off, end
         if best[1] is None or now < 3 * best[0]:
             return False
         end, x, y = best[1], ks[0] * SPEED / HZ, ys[0]
@@ -291,16 +295,20 @@ class Body:
 
         So where it rests tells how high they are. The portal alone is not enough: its height is
         rounded to whole blocks, and one that looks a bit too low can move the ceiling by a block.
+        It stays there until the next portal. Returns how far off the row on the screen is by now.
         """
         s, flies = self.s, self.s[MODE] != BALL
         self.rows = [q for q in self.rows if q[0] > self.k - 45] + [(self.k, floor)]
         rows = [q[1] for q in self.rows]
+        if s[MODE] != CUBE and self.rest and self.rest[1] == self.entered and abs(self.rest[0] - floor) < 14:
+            return self.rest[0] - floor
         if s[MODE] == CUBE or self.k - self.rows[0][0] < 30 or max(rows) - min(rows) > 3:
-            return
+            return 0.0
         base = (floor - (697.5 if flies else 629)) / PX
         near = round(base / 30) * 30.0
         if near < 0 or abs(base - near) > 5 or (self.k * SPEED / HZ - self.entered) < 75:
-            return
+            return 0.0
+        self.rest = near * PX + (697.5 if flies else 629), self.entered
         if near != s[FLOOR]:
             tall = 300.0 if flies else 240.0
             for x, q in [*self.whole, (self.x, s)]:
@@ -308,6 +316,7 @@ class Body:
                     q[FLOOR], q[CEIL] = near, near + tall
         if self.entered:
             exp.measured(self.entered, int(s[MODE]), near)
+        return self.rest[0] - floor
 
     def watch(self, k, y, press, boxes, lo, hi, exp):
         """Moves on to step k, where the player was seen at height y."""
@@ -561,6 +570,7 @@ def planner(name, seed, log, memory, crashes, found):
         crashes.put((copy.deepcopy(exp), whole, best.copy(), far, 0))
     made = []                           # what it decided, to find out later why something went wrong
     walls = []                          # and the maps on which it found no way
+    trap, early = None, 0.0             # where it last lost its way out, and how far before the crash to change something
     while not n[QUIT]:
         if n[ATTEMPT] != tries or not n[ALIVE]:
             if body is not None and body.path:          # the attempt is over: learn from it
@@ -588,9 +598,11 @@ def planner(name, seed, log, memory, crashes, found):
                         whole = body.whole if not whole and x > far - 60 else whole
                         stuck += 1
                         redo = max(redo, far - x + 300) if x < start else redo
+                    # by the time it saw the danger it was too late: the jump before that has to change
+                    early = min(far - trap + 150, 900.0) if trap and x > far - 60 else 0.0
                     print(f"died at {x:.0f}, height {last_y:.0f}; furthest {far:.0f}, tries there {stuck}; "
                           f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times, warned {saved} times, height put right at {[round(v) for v in lifted]}; "
-                          f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
+                          f"no way out since {trap and round(trap)}, typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
                           + ("; late ones: picture {:.0f} ms old, map {:.0f} ms, plan {:.0f} ms".format(*np.median(slow, 0)[1:]) if slow else ""), file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
                 body, used, ways = None, -1, None
@@ -611,7 +623,7 @@ def planner(name, seed, log, memory, crashes, found):
             misses, ms, plans, late, slow, hurry = [], [], 0, 0, [], False
             lifted, n[LIFTED] = [], 0
             needs, calm = [], []                        # frames that the last quick plans took, and the others
-            start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
+            start, trap = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo, early)), None
             lost, left, same, rejoined, bad, saved = 0, None, 0, 0, 0, 0
             lead, trail = sh.press.copy(), flown        # the buttons to repeat, and their path
             if back and ways is None and stuck % 3 < 2 and (not redo or stuck % 2 == 0):    # it knows a way past the crash
@@ -664,7 +676,9 @@ def planner(name, seed, log, memory, crashes, found):
             s[MODE] = CUBE
         body.known = int((time.perf_counter() - n[ZERO]) * HZ) + LAG
         miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
-        body.room(floor, exp)
+        off = body.room(floor, exp)
+        if off:
+            n[FIX] = 0.3 * off
         misses.append(abs(miss))
         # if the physics got it wrong here, the route to repeat should hold what was seen
         body.states.append((x, s[Y] if abs(s[Y] - y) < 8 else y, s[VY], s[MODE], s[FLIP], s[SMALL]))
@@ -722,7 +736,10 @@ def planner(name, seed, log, memory, crashes, found):
             if crash:
                 continue
             presses = lead[first:first + 8].copy() if x < far - 100 else np.array([int(tries) // 2 % 2] * 8, np.int8)
-        if len(presses) * FRAME * SPEED / HZ < view - 10:
+        if len(presses) * FRAME * SPEED / HZ >= view - 10:
+            trap = None
+        else:
+            trap = trap or x
             walls = walls[-60:] + [(tries, x1, view, ahead.copy(), boxes)]
         took = (time.perf_counter() - n[ZERO]) * HZ / FRAME - k // FRAME
         if x + SIGHT < far and keep != 160:     # on a busy computer it has to compare fewer

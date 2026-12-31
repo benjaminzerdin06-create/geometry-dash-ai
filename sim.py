@@ -346,6 +346,16 @@ def roofs(boxes, x, end):
     return out
 
 
+def extremes(y, v):
+    """Which ships are the lowest and the highest at each speed, and the fastest down and up at each height."""
+    out = []
+    for value, group in ((y, np.round(v / 1.5)), (v, np.round(y / 15))):
+        by = np.lexsort((value, group))
+        new = np.r_[True, np.diff(group[by]) != 0]
+        out += [by[new], by[np.r_[new[1:], True]]]
+    return np.unique(np.concatenate(out))
+
+
 def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=(0, 0), wary=None):
     """old: the last two buttons before the start. wary: for every column how much risks count there. Best button for every frame until end. Returns (presses, furthest x, reached end)."""
     lo, hi = index(boxes, end, x)
@@ -384,7 +394,11 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=
             begin = np.maximum.accumulate(np.where(np.r_[True, g[1:] != g[:-1]], np.arange(len(g)), 0))
             rank = np.empty(len(g), np.int64)
             rank[by] = np.arange(len(g)) - begin
-            first = first[np.sort(np.argsort(rank, kind="stable")[:keep])]
+            best = np.argsort(rank, kind="stable")[:keep]
+            ship = np.nonzero((q[:, MODE] == SHIP) | (q[:, MODE] == UFO))[0]
+            if len(ship):               # a steep dive or climb costs a lot, but it may be the only way
+                best = np.union1d(best, ship[extremes(q[ship, Y], q[ship, VY])])
+            first = first[np.sort(best)]
         states, old, cost = trio[first], past[first], score[first]
         history.append(parent[first])
         x += FRAME * SPEED / HZ
