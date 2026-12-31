@@ -142,7 +142,28 @@ class Map:
                 if kind == HAZARD and d and d + hh < HIGH and min(
                         (lab[d - 1, l:l + ww] == 1).mean(), (lab[d + hh, l:l + ww] == 1).mean()) > 0.6:
                     continue                            # inside a block
-                here = votes[d:d + hh, l:l + ww][which[d:d + hh, l:l + ww] == j]
+                if kind in (PAD, ORB):                  # several side by side look like one wide thing
+                    many = max(round((ww * CELL - w) / 30) + 1, 1)
+                    if many > 1:
+                        part = which[d:d + hh, l:l + ww] == j
+                        for a, b in zip(np.arange(many) * ww // many, (np.arange(many) + 1) * ww // many):
+                            y, x = np.nonzero(part[:, a:b])
+                            if not len(x):
+                                continue
+                            action = KINDS[first + int(votes[d + y, l + a + x].sum(0)[first:last + 1].argmax())][1]
+                            cx, cy = (l + (a + b) / 2) * CELL, (d + y.mean() + 0.5) * CELL
+                            q = cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
+                            q = settle(*q) if kind == PAD else q
+                            rows.append([kind, *q, action, (q[1] + q[3]) / 2])
+                        continue
+                part = which[d:d + hh, l:l + ww] == j
+                here, twin = votes[d:d + hh, l:l + ww][part], None
+                if kind == PORTAL:              # one that changes the way of moving and one for gravity can be in one place
+                    of = np.bincount(lab[d:d + hh, l:l + ww][part], minlength=8)
+                    if min(of[3:6].max(), of[6:8].max()) >= max(0.25 * area, 10):
+                        best = 3 + int(here.sum(0)[3:8].argmax())
+                        other = (3, 6) if best >= 6 else (6, 8)
+                        twin = KINDS[other[0] + int(of[other[0]:other[1]].argmax())][1]
                 action = KINDS[first + int(here.sum(0)[first:last + 1].argmax())][1]
                 if kind == HAZARD and ww * CELL <= 25 and hh * CELL <= 30:      # one spike
                     cx, cy = (cx + 0.5) * CELL, (cy + 0.5) * CELL
@@ -159,6 +180,8 @@ class Map:
                     if kind == PAD:
                         l, d, r, u = settle(l, d, r, u)
                 rows.append([kind, l, d, r, u, action, (d + u) / 2])
+                if twin is not None:
+                    rows.append([kind, l, d, r, u, twin, (d + u) / 2])
         # a floor that was off the screen, or might have spikes, counts as deadly
         p = np.exp(self.sum[:2] / np.maximum(self.seen[:2], 1)[..., None])
         risky = (self.seen[:2].sum(0) == 0) | (p[..., 2].max(0) > (0.45 if sure else 0.25))

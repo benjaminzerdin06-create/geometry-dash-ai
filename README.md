@@ -59,7 +59,8 @@ This one only uses the screen, so it does not need a level's file:
 3. **Remembering** (`memory.py`): joins many pictures into a map of the level.
 4. **Deciding** (`look.py`): plans the next second of play again and again.
 5. **Learning** (`learn.py`): every attempt corrects the map. Where it crashed there must be something deadly, and where it passed there can't be. Between attempts it plans one careful route through everything it knows.
-6. **Playing** (`live.py`): does all of this in the real game, in four small programs side by side.
+6. **Playing** (`live.py`): does all of this in the real game, in five small programs side by side: playing, seeing, planning, looking for a way past the last crash, and improving the route for the next attempt.
+7. **Practising** (`pretend.py`, `draw.py`): a pretend game made of the simulator and pictures drawn from a level's file. The whole AI can play it without the real game, to find bugs. `draw.py` also makes training pictures in which blocks and spikes get other looks from the game, because some looks are rare in the recorded levels.
 
 ```
 .venv\Scripts\python -m pip install torch --index-url https://download.pytorch.org/whl/cu130

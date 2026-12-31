@@ -14,7 +14,7 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from levels import GAME, HAZARD, OBJECTS, PAD, PORTAL, SOLID, Level, raw_objects
+from levels import GAME, HAZARD, OBJECTS, ORB, PAD, PORTAL, SOLID, Level, raw_objects
 
 PX = 1.125                      # pixels per unit in a half-size (640 x 360) picture
 ME = 469.5 / 2                  # the player's column
@@ -24,14 +24,24 @@ ART = GAME / "Resources"
 LOOKS = {1: "square_01", 2: "square_02", 3: "square_03", 4: "square_04", 5: "square_05", 6: "square_06", 7: "square_07",
          8: "spike_01", 39: "spike_02", 103: "spike_03", 9: "pit_01", 61: "pit_04", 10: "portal_01", 11: "portal_02",
          12: "portal_03", 13: "portal_04", 45: "portal_05", 46: "portal_06", 47: "portal_07",
-         35: "bump_01", 140: "bump_03", 67: "gravbump_01", 36: "ring_01", 141: "ring_02", 84: "gravring_01",
+         35: "bump_01", 140: "bump_03", 67: "gravbump_01", 36: "ring_01", 141: "ring_03", 84: "gravring_01",
          40: "plank_01", 62: "square_b_01", 65: "square_b_04", 66: "square_b_05", 68: "square_b_06",
          69: "square_f_01", 70: "square_f_02", 71: "square_f_03", 72: "square_f_05", 73: "square_c_05", 74: "square_f_06",
-         75: "square_f_07", 83: "square_08", 90: "square_g_08", 91: "square_g_09", 92: "square_g_10", 93: "square_g_03",
-         94: "square_g_05", 95: "square_g_06", 96: "square_g_07", 15: "rod_01", 16: "rod_02", 17: "rod_03",
+         75: "square_f_07", 83: "square_08", 90: "black_01", 91: "black_02", 92: "black_03", 93: "black_04",
+         94: "black_05", 95: "black_06", 96: "black_07", 15: "rod_01", 16: "rod_02", 17: "rod_03",
          18: "d_spikes_01", 19: "d_spikes_02", 20: "d_spikes_03", 21: "d_spikes_04", 41: "chain_01", 48: "d_cloud_01",
          49: "d_cloud_02", 50: "d_ball_01", 51: "d_ball_02", 52: "d_ball_03", 53: "d_ball_04", 54: "d_ball_05",
          60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01"}
+# other pictures that the game has for the same things. Levels use some of them a hundred times more
+# often than others, and new levels use ones that are in none of the levels here.
+SPIKES = {8: ("spike_01", "colorSpike_01", "gdh_spike_01", "iceSpike_01"), 39: ("spike_02", "colorSpike_02", "gdh_spike_02", "iceSpike_02"),
+          103: ("spike_03", "colorSpike_03", "gdh_spike_03", "iceSpike_03"),
+          40: ("plank_01", "colorPlank_01", "plank_01_02", "plank005_01", "plank005b_01", "plank007_01", "plank007_02", "plank007_03")}
+BLOCKS = (r"black_0[1-7]", r"square_0[1-46-8]", r"square_b?_?f_0\d", r"square_g_(03|04|06|07|08|09|1\d)", r"square_h_0\d", r"block001_0\d", r"block002_0\d",
+          r"block005_(04|04b|08|12|13)", r"block005b_(04|04b|08|12|13)", r"block006_\d+", r"block007_0\d", r"block007b_0[678]",
+          r"block009_0\d", r"block009b_0\d", r"block009c_(01|10|11|base)", r"block010_0\d", r"block011b_0\d", r"block012_0\d",
+          r"block012b_\d+", r"block013_0\dc", r"gdh_01_[12]", r"gdh_03_1_o[1-4]", r"lightsquare_0\d_01", r"blockOutline_01")
+SAWS = r"(sawblade_0\d|blade_0[23]|lightBlade_0[23]|darkblade_0[23]|spikewheel_02)"
 BEHIND = {5, 73, 94, 15, 16, 17, 18, 19, 20, 21, 41, 48, 49, 50, 51, 52, 53, 54, 60, 106, 107}
 
 
@@ -53,14 +63,92 @@ def sheet(name):
 
 @lru_cache(None)
 def sprites():
-    return {**sheet("GJ_GameSheet-hd"), **sheet("GJ_GameSheet02-hd")}
+    out = {**sheet("GJ_GameSheet-hd"), **sheet("GJ_GameSheet02-hd")}
+    for k in range(1, 8):                       # black blocks with a white line where they end
+        p = out[f"square_0{k}_001"][0].copy()
+        line = p[..., :3].min(2) > 160
+        p[...], p[line], p[..., 3] = 0, 255, 255
+        out[f"black_0{k}_001"] = p, [0, 0]
+    for name in [k for k in out if re.fullmatch(r"square_b_0\d_001", k)]:     # black too, with a line on the flat side
+        p, at = out[name]
+        solid = p[..., 3:] / 255
+        p[..., :3] = 0
+        p[:3, :, :3] = 255 * solid[:3]
+        out[name] = p, at
+    return out
+
+
+@lru_cache(None)
+def own_colour(name):
+    """The typical colour of a bright picture."""
+    p = sprites()[name][0]
+    c = p[(p[..., 3] > 200) & (p[..., :3].max(2) - p[..., :3].min(2) > 90)][:, :3]
+    return np.float32(np.median(c, 0) / 255) if len(c) else np.ones(3, np.float32)
+
+
+@lru_cache(None)
+def alike(pattern, least=50, most=70):
+    """The names of all pictures of about this size (60 = one block) whose name fits a pattern."""
+    return tuple(sorted(k[:-4] for k, (p, _) in sprites().items() if k.endswith("_001") and re.fullmatch(pattern, k[:-4])
+                        and least <= min(p.shape[:2]) and max(p.shape[:2]) <= most))
+
+
+def disguise(rng):
+    """Another look for the blocks, spikes and thin platforms of a picture: names for every kind, and the blocks' colour."""
+    out = {}
+    for kind, names in SPIKES.items():
+        out[kind] = (str(rng.choice([n for n in names if n + "_001" in sprites()])),)
+    for kind, thing in OBJECTS.items():
+        if thing[:3] == (SOLID, 30, 30):
+            out[kind] = ()
+    family = alike(BLOCKS[rng.integers(len(BLOCKS))]) or alike(BLOCKS[0])
+    if rng.random() < 0.3:                      # two styles in one picture
+        family += alike(BLOCKS[rng.integers(len(BLOCKS))])
+    for kind in out:
+        out[kind] = out[kind] or family
+    return out, 0.3 + 0.7 * colour(rng, 0.5) if rng.random() < 0.7 else np.ones(3, np.float32)
+
+
+def additions(rng, known, x, up):
+    """Jump pads, rings and portals that the level does not have: as items to draw, and their hitboxes.
+
+    The levels here have hardly any pink and blue pads, or portals that lie flat.
+    """
+    items, boxes = [], []
+    near = known[(known[:, 3] > x - 150) & (known[:, 1] < x + 380)]
+    solid = near[near[:, 0] == SOLID]
+    ground = [(l + 15, u) for _, l, _, r, u in solid[:, :5] if 28 < r - l < 32] + [(v // 30 * 30 + 15, 0) for v in rng.uniform(x - 60, x + 330, 4)]
+
+    def free(l, d, r, u, space):
+        return not any(((n[:, 3] > l - space) & (n[:, 1] < r + space) & (n[:, 4] > d) & (n[:, 2] < u)).any()
+                       for n in (near, np.array(boxes).reshape(-1, near.shape[1])))
+    for _ in range(rng.integers(1, 9)):
+        what = rng.random()
+        if what < 0.5:                          # a pad on a block or on the floor, sometimes several in a row
+            kind = int(rng.choice([35, 140, 140, 67]))
+            sx, top = ground[rng.integers(len(ground))]
+            places = [(sx + 30 * k, top + OBJECTS[kind][2] / 2, 0) for k in range(rng.integers(1, 4) if rng.random() < 0.2 else 1)]
+        else:
+            kind = int(rng.choice([36, 141, 84] if what < 0.75 else [k for k in (10, 11, 12, 13, 47) if k in OBJECTS]))
+            flat = 90 if what >= 0.75 and rng.random() < 0.4 else 0
+            places = [(x + rng.uniform(-60, 330), up + rng.uniform(20, 270), flat)]
+        for ox, oy, turn in places:
+            _, w, h = OBJECTS[kind][:3]
+            w, h = (h, w) if turn else (w, h)
+            l, d, r, u = ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2
+            if free(l, d + 0.5, r, u + 12, 0 if what < 0.5 else 4):
+                items.append((ox, oy, kind, False, False, turn, 1.0))
+                part = np.zeros(near.shape[1])
+                part[:6] = OBJECTS[kind][0], l, d, r, u, OBJECTS[kind][4]
+                boxes.append(part)
+    return items, boxes
 
 
 @lru_cache(4096)
 def stamp(name, flip_x, flip_y, turn, size):
     """A picture at the right size and angle, and where its middle belongs compared to the object's."""
     p, (ox, oy) = sprites()[name]
-    p = cv2.resize(p, None, fx=PX / 2 * size, fy=PX / 2 * size, interpolation=cv2.INTER_AREA)
+    p = cv2.resize(p, [max(round(v * PX / 2 * size), 1) for v in p.shape[1::-1]], interpolation=cv2.INTER_AREA)
     ox, oy = ox * PX / 2 * size, oy * PX / 2 * size
     if flip_x:
         p, ox = p[:, ::-1], -ox
@@ -92,9 +180,9 @@ def paste(canvas, p, c, r, tint=None, fade=1.0):
     spot += (ink - spot) * alpha
 
 
-def colour(rng, low=0.2, high=1.0):
+def colour(rng, low=0.2, high=1.0, strong=120):
     """A random strong colour, as the game's levels have."""
-    hsv = np.uint8([[[rng.integers(0, 180), rng.integers(120, 256), int(255 * rng.uniform(low, high))]]])
+    hsv = np.uint8([[[rng.integers(0, 180), rng.integers(strong, 256), int(255 * rng.uniform(low, high))]]])
     return cv2.cvtColor(hsv, cv2.COLOR_HSV2BGR)[0, 0].astype(np.float32) / 255
 
 
@@ -106,7 +194,8 @@ def backdrops(kind):
     for f in files:
         p = cv2.imread(str(f), cv2.IMREAD_COLOR)
         if p is not None:
-            p = cv2.resize(p, None, fx=PX / 2, fy=PX / 2, interpolation=cv2.INTER_AREA)
+            size = PX / 2 * (1.2 if kind == "bg" else 1)
+            p = cv2.resize(p, None, fx=size, fy=size, interpolation=cv2.INTER_AREA)
             out.append(np.repeat(p.max(2, keepdims=True), 3, 2).astype(np.float32) / 255)
     return out
 
@@ -157,48 +246,80 @@ class Scene:
         i = np.searchsorted(self.strange, x - left)
         return i == len(self.strange) or self.strange[i] > x + right
 
-    def picture(self, x, floor, rng, row=None):
+    def picture(self, x, floor, rng, row=None, mask=None, saws=(), more=()):
         """The 640 x 360 picture with the player at x and the floor at a row of the full-size picture.
 
         row = the player's row, for a series of pictures: give each one a new rng with the same seed.
+        mask = other looks, see disguise(); saws = extra saw blades: x, height, name, size, colour;
+        more = extra things, see additions().
         """
         back, ground = backdrops("bg"), backdrops("ground")
         bg = back[0 if rng.random() < 0.6 else rng.integers(len(back))]     # older levels all share the first one
-        shade = colour(rng, 0.25)
-        canvas = tinted(tiled(bg, x * 0.1 * PX + rng.integers(900), rng.integers(200), 360, 640), shade * 255)
+        shade = colour(rng, 0.75, 1.0, 205) if rng.random() < 0.65 else colour(rng, 0.15)     # most levels are bright
+        canvas = tinted(tiled(bg, x * 0.1 * PX + rng.integers(900), rng.integers(250, 331) if rng.random() < 0.8 else rng.integers(331), 360, 640), shade * 255)
         line = floor / 2
         near = np.nonzero(np.abs(self.x - x - 90) < 420)[0]
         tint = np.ones(3, np.float32) if rng.random() < 0.6 else 0.5 + 0.5 * colour(rng, 0.6)
         floor_ink = np.zeros(3, np.float32) + (rng.random() < 0.15)
-        pulse, spin = rng.uniform(0.75, 1.25), rng.integers(0, 360)
-        for i in near:
-            ox, oy, kind, fx, fy, turn, size = self.items[i]
+        pulse, spin = rng.uniform(0.6, 1.25), rng.integers(0, 360)
+        shrink, busy, dust = rng.random() < 0.3, rng.random() < 0.85, np.random.default_rng(int(x * 10))
+        for ox, oy, kind, fx, fy, turn, size in [*(self.items[i] for i in near), *more]:
             name = LOOKS[kind]
             c, r = ME + (ox - x) * PX, line - oy * PX
             # things slide or fade in at the edges of the screen
             fade = float(np.clip(min(c + 10, 650 - c) / 60, 0, 1))
+            if shrink:
+                size, fade = size * max(round(fade, 1), 0.1), 1.0
             label = OBJECTS[kind][0] if kind in OBJECTS else -1
+            if mask and kind in mask[0]:
+                names = mask[0][kind]
+                p, dx, dy = stamp(names[int(ox * 7 + oy * 13) // 30 % len(names)] + "_001", fx, fy, turn, size)
+                paste(canvas, p, c + dx, r + dy, mask[1] if label == SOLID or kind == 40 else tint, fade)
+                continue
             if label == PORTAL or kind in (45, 46):
                 for part in ("_back_001", "_front_001"):
                     if name + part in sprites():
                         p, dx, dy = stamp(name + part, fx, fy, turn, size)
-                        side = -10 * PX if part == "_back_001" else 0
+                        side = -3 * PX if part == "_back_001" else PX
                         a = np.radians(turn)
                         paste(canvas, p, c + dx + side * np.cos(a) * (-1 if fx else 1), r + dy + side * np.sin(a), None, fade)
+                a, way = np.radians(turn), -1 if fx else 1
+                if busy and name + "_extra_001" in sprites():       # the sign that tells what it does
+                    for part, spun in (("_extra_001", turn), ("_extra_2_001", 0)):
+                        p, dx, dy = stamp(name + part, fx if part == "_extra_001" else False, fy, spun, size)
+                        paste(canvas, p, c + 14 * way * np.cos(a), r + 14 * way * np.sin(a), None, fade)
+                if busy:
+                    n = dust.integers(6, 30)
+                    u, v = dust.triangular(-45, 0, 8, n) * way, dust.uniform(-32, 32, n)
+                    self.sparks(canvas, c + u * np.cos(a) - v * np.sin(a), r + u * np.sin(a) + v * np.cos(a), own_colour(name + "_front_001"), fade, dust)
                 continue
-            big = size * (pulse if name.startswith(("ring", "gravring", "d_ball")) else 1)
+            big = size * (pulse if name.startswith(("ring", "gravring")) else 0.8 * pulse if name.startswith("d_ball") else 1)
             if name.startswith("d_wheel"):
                 turn = (turn + spin) % 360
+            if kind == 40:                              # its dark inside is a picture of its own
+                p, dx, dy = stamp(name + "_color_001", fx, fy, turn, round(big, 1))
+                paste(canvas, p, c + dx, r + dy, np.zeros(3, np.float32), fade)
             p, dx, dy = stamp(name + "_001", fx, fy, turn, round(big, 1))
             if kind in (9, 61):                         # the spiky floor is drawn in black
                 paste(canvas, p, c + dx, r + dy, floor_ink, fade)
                 continue
             own = None if label >= PORTAL or kind == 142 else (tint if kind not in BEHIND or kind in (5, 73, 94) else shade * 1.6)
             paste(canvas, p, c + dx, r + dy, own, fade)
+            if label == ORB and busy:
+                n = dust.integers(4, 14)
+                far, a = dust.uniform(9, 26, n), dust.uniform(0, 2 * np.pi, n)
+                self.sparks(canvas, c + far * np.cos(a), r + far * np.sin(a), own_colour(name + "_001"), fade, dust)
+            elif label == PAD and busy:
+                n, a = dust.integers(6, 26), np.radians(turn)
+                u, v = dust.uniform(-17, 17, n), dust.triangular(-48, -4, 0, n) * (-1 if fy else 1)
+                self.sparks(canvas, c + u * np.cos(a) - v * np.sin(a), r + u * np.sin(a) + v * np.cos(a), own_colour(name + "_001"), fade, dust)
             if kind in (15, 16, 17):                    # a glowing ball on a pole: looks a bit like an orb
                 ball, _, _ = stamp("rod_ball_02_001", False, False, 0, round(pulse * 0.55, 1))
                 up = p.shape[0] / 2 + 5 * PX
                 paste(canvas, ball, c, r - (-up if fy else up), shade * 1.6 + 0.3, fade)
+        for ox, oy, name, size, ink in saws:
+            p, dx, dy = stamp(name + "_001", False, False, spin, size)
+            paste(canvas, p, ME + (ox - x) * PX + dx, line - oy * PX + dy, ink)
         b, g, r = cv2.split(canvas)                     # white edges glow
         bright = cv2.threshold(cv2.min(cv2.min(b, g), r) - 200, 0, 0, cv2.THRESH_TOZERO)[1]
         glow = cv2.GaussianBlur(bright, (0, 0), 2.5) * np.float32(rng.uniform(1, 5))
@@ -209,6 +330,8 @@ class Scene:
             soil = soil * SOIL + soil.mean() * (1 - SOIL)       # the game shades it, so its pattern is faint
             canvas[top:] = tinted(soil, colour(rng, 0.25) * 255)
             canvas[top:top + 1] = 255
+        if row is None and rng.random() < 0.5:
+            self.trail(canvas, rng)
         self.player(canvas, rng, row)
         if row is not None:
             rng = np.random.default_rng(int(x * 10))    # sparks do not stand still
@@ -218,6 +341,32 @@ class Scene:
             cv2.rectangle(canvas, (int(c), int(r)), (int(c) + int(n), int(r) + int(n)), (colour(rng, 0.7) * 255).tolist(), -1)
         return cv2.convertScaleAbs(canvas)
 
+
+    @staticmethod
+    def sparks(canvas, xs, ys, ink, fade, rng):
+        """Small bright squares, like the ones that come out of pads, rings and portals."""
+        for c, r in zip(xs, ys):
+            n, light = int(rng.integers(1, 5)), rng.uniform(0.3, 1.0) * fade
+            c, r = int(c), int(r)
+            if 0 <= c < 636 and 0 <= r < 356:
+                spot = canvas[r:r + n, c:c + n]
+                spot *= 1 - light
+                spot += ink * 255 * light
+
+    @staticmethod
+    def trail(canvas, rng):
+        """A coloured ribbon or fading copies behind the player."""
+        r, dark, tint = rng.uniform(40, 320), canvas.copy(), (colour(rng, 0.7) * 255).tolist()
+        xs = ME - np.arange(0, 130, 10)
+        ys = r + rng.uniform(-60, 60) * np.sin(np.linspace(0, rng.uniform(1, 4), len(xs)))
+        if rng.random() < 0.5:
+            cv2.polylines(dark, [np.int32(np.stack([xs, ys], 1))], False, tint, int(rng.integers(2, 9)))
+        else:
+            for c, q in zip(xs[1::2], ys[1::2]):
+                cv2.polylines(dark, [np.int32(cv2.boxPoints(((float(c), float(q)), (24, 24), rng.uniform(0, 90))))], True, tint, int(rng.integers(1, 5)))
+        light = np.zeros((1, 640, 1), np.float32)
+        light[0, max(int(ME) - 130, 0):int(ME), 0] = np.linspace(0, rng.uniform(0.3, 0.9), int(ME) - max(int(ME) - 130, 0))
+        canvas += (dark - canvas) * light
 
     @staticmethod
     def player(canvas, rng, row=None):
@@ -232,7 +381,7 @@ class Scene:
 def some(job):
     """Pictures and labels of random places in one level, ready for training."""
     from see import ready, truth
-    number, many, seed = job
+    number, many, seed, disguised = job
     cv2.setNumThreads(1)
     rng, scene, out = np.random.default_rng([seed, number]), Scene(number), []
     for _ in range(many * 20):
@@ -247,16 +396,43 @@ def some(job):
         # the camera rests at the floor, or is up where the level goes on
         up = 0.0 if rng.random() < 0.35 else rng.uniform(0, max(near[:, 4].max() - 120, 0) + 1)
         floor = 514.7 + 2.25 * up
-        out.append((ready(scene.picture(x, floor, rng)), truth(scene.known, x, floor)))
+        known, mask, saws, more = scene.known, None, [], []
+        if rng.random() < disguised:
+            mask = disguise(rng)
+            for _ in range(rng.integers(1, 5) if rng.random() < 0.3 else 0):
+                name = str(rng.choice(alike(SAWS, 30, 200)))
+                size, sx, sy = round(rng.uniform(0.5, 1.2), 1), x + rng.uniform(-60, 330), up + rng.uniform(0, 260)
+                wide = max(sprites()[name + "_001"][0].shape[:2]) / 4 * size        # half its width in units
+                if ((abs((known[:, 1] + known[:, 3]) / 2 - sx) < wide + 30) & (abs((known[:, 2] + known[:, 4]) / 2 - sy) < wide + 50)
+                        & (known[:, 0] >= PORTAL)).any():
+                    continue                    # not on top of a portal, pad or ring
+                saws.append((sx, sy, name, size, 0.4 + 0.6 * colour(rng, 0.5)))
+                part = np.zeros((1, known.shape[1]))
+                part[0, :5] = HAZARD, sx - 0.65 * wide, sy - 0.65 * wide, sx + 0.65 * wide, sy + 0.65 * wide
+                known = np.vstack([known, part])
+            if rng.random() < 0.6:
+                more, boxes = additions(rng, known, x, up)
+                known = np.vstack([known, *boxes])
+        out.append((ready(scene.picture(x, floor, rng, mask=mask, saws=saws, more=more)), truth(known, x, floor)))
     return out
 
 
-def many(levels, count, seed=0, workers=6):
-    """About count drawn pictures and their labels, spread over the levels."""
-    jobs = [(n, max(count // len(levels) // 4, 1), seed + k) for n in levels for k in range(4)]
+def many(levels, count, seed=0, workers=6, disguised=0.0):
+    """About count drawn pictures and their labels, spread over the levels.
+
+    disguised = share of pictures where the blocks and spikes get other looks, with some saw blades.
+    """
+    jobs = [(n, max(count // len(levels) // 4, 1), seed + k, disguised) for n in levels for k in range(4)]
     with ProcessPoolExecutor(workers) as pool:
-        parts = [p for part in pool.map(some, jobs) for p in part]
-    return np.stack([p[0] for p in parts]), np.stack([p[1] for p in parts])
+        parts = [[np.stack(v) for v in zip(*part)] for part in pool.map(some, jobs) if part]
+    n, out = sum(len(p[0]) for p in parts), []
+    for i in range(2):                          # never everything twice in memory
+        out.append(np.empty((n, *parts[0][i].shape[1:]), np.uint8))
+        at = 0
+        for p in parts:
+            out[i][at:at + len(p[i])] = p[i]
+            at, p[i] = at + len(p[i]), None
+    return tuple(out)
 
 
 def layouts(hold=()):

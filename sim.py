@@ -22,6 +22,7 @@ FRAGILE = 400.0                 # cost of a spot where a small timing error is d
 WOBBLE = 4.0                    # how far off the ship may be when it turns back into a cube
 EDGE = 22                       # steps the cube should be able to stay where it lands
 SPREAD = 3                      # the planner also flies copies this many steps early and late
+SKY = 30.0                      # cost of a frame of falling up past everything there is
 
 
 def start_state():
@@ -195,8 +196,9 @@ def step(s, x, press, boxes, lo, hi):
 
 
 @njit(cache=True)
-def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
-    """Tries the button up and down for one frame from every state.
+def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle, weight=1.0, roof=1e9):
+    """Tries the button up and down for one frame from every state. weight = how much risks count here,
+    roof = above this there is nothing to land on.
 
     Each state holds three players: early, on time and late. old holds the last two
     buttons, which the later players are still reacting to.
@@ -252,6 +254,8 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
                             break
                 if s[MODE] == CUBE and s[GROUND] and not was and 0 < s[SINCE] < 14:
                     total += 60.0 * (14 - s[SINCE]) / 14    # let go just before landing: risky
+            if s[FLIP] and s[MODE] != SHIP and s[Y] > roof and s[CEIL] > 1e8:
+                total += SKY
             for j in (0, 2):
                 if not alive:
                     break
@@ -282,21 +286,39 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
             if alive:
                 out[m] = trio
                 past[m, 0], past[m, 1] = press, old[i, 0]
-                score[m] = total
+                score[m] = total if weight == 1.0 else cost[i] + (total - cost[i]) * weight
                 parent[m] = i * 2 + press
                 m += 1
     return out[:m], past[:m], score[:m], parent[:m]
 
 
-def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=(0, 0)):
-    """old: the last two buttons before the start. Best button for every frame until end. Returns (presses, furthest x, reached end)."""
+def roofs(boxes, x, end):
+    """For every column, the highest place where a player that falls up could land somewhere around there.
+
+    Where there are no blocks it should stay near the rings and portals.
+    """
+    out = np.full(int(end // CELL) + 3, 1e9)
+    solid = boxes[(boxes[:, 0] != 1) & (boxes[:, 3] > x - 200) & (boxes[:, 1] < end + 430)][:, :5].copy()
+    other = solid[:, 0] != 0
+    solid[other, 2] = (solid[other, 2] + solid[other, 4]) / 2 + 35
+    for c in range(max(int(x // CELL), 0), len(out)):
+        near = solid[(solid[:, 3] > c * CELL - 200) & (solid[:, 1] < c * CELL + 400), 2]
+        if len(near):
+            out[c] = near.max() - 15
+    return out
+
+
+def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=(0, 0), wary=None):
+    """old: the last two buttons before the start. wary: for every column how much risks count there. Best button for every frame until end. Returns (presses, furthest x, reached end)."""
     lo, hi = index(boxes, end, x)
+    roof = roofs(boxes, x, end)
     states = np.repeat((start_state() if start is None else start)[None], 3, 0)[None].copy()
     old = np.array([old], np.int64)
     cost = np.zeros(1)
     history = []
     while x < end:
-        trio, past, score, parent = expand(states, old, cost, x, boxes, lo, hi, comfort, toggle)
+        trio, past, score, parent = expand(states, old, cost, x, boxes, lo, hi, comfort, toggle,
+                                            1.0 if wary is None else wary[int(x // CELL)], roof[int(x // CELL)])
         if not len(trio):
             break
         order = np.argsort(score, kind="stable")
@@ -426,7 +448,9 @@ def sturdiness(boxes, end, presses, spread=1.5, tries=200, seed=0):
     rng = np.random.default_rng(seed)
     n = int((np.diff(presses) != 0).sum())
     want = trace(boxes, end, presses)
-    want = np.vstack([want, want[-1:]])
+    if not len(want):
+        return 0.0, [0.0] * tries
+    want = np.vstack([want, np.repeat(want[-1:], len(presses) * FRAME + 1 - len(want), 0)])
     xs = [fly(presses, want, np.round(rng.normal(rng.normal(0, spread / 2), spread, n)),
               rng.normal(0, 1.0, len(want)), 4, boxes, lo, hi) for _ in range(tries)]
     done = len(presses) * FRAME * SPEED / HZ - 2

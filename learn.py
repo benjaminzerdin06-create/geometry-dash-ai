@@ -35,6 +35,8 @@ class Experience:
         self.maybe = []                     # x, y, attempt of every unexpected throw
         self.most = MOST[0]                 # less when there would be no way through
         self.pads = []                      # jump pads it noticed because it was thrown up
+        self.floors = []                    # left, right, top of blocks it noticed because it stood on them
+        self.stood = []                     # x, y in this attempt where it stood on nothing
 
     def doubt(self, boxes, x, share):
         """Leaves out some of the things around x at random: they might not really be there."""
@@ -43,7 +45,13 @@ class Experience:
 
     def fix(self, boxes):
         """The map with everything the attempts have proved wrong taken out, and crashes added."""
-        out = boxes
+        out, there = boxes, boxes[boxes[:, 0] == SOLID]
+        floors = [[SOLID, l, top - 14, r, top, 0, top - 7] for l, r, top in
+                  self.floors + [(x // 30 * 30, x // 30 * 30 + 30, y - 15) for x, y in self.stood]
+                  if not ((abs(there[:, 4] - top) < 6) & (there[:, 1] < r - 5) & (there[:, 3] > l + 5)).any()]
+        if floors:
+            out = np.vstack([out, floors])
+            out = out[np.argsort(out[:, 1], kind="stable")]
         if len(self.safe):
             sx, sy = self.safe.T
             keep, out = np.ones(len(out), bool), out.copy()
@@ -77,7 +85,10 @@ class Experience:
         new, plain = [], out
         for x, y in self.deaths:
             if self.puzzling(out, x, y):
-                mark = [HAZARD, x + 8, y - 6, x + 14, y + 6, 0, y]
+                # what it hit was in front of it, but how high that reaches is a guess: when that
+                # leaves no way through, only heights close to this one are forbidden
+                tall = 2.5 * self.most - 9
+                mark = [HAZARD, x + 8, y - tall, x + 14, y + tall, 0, y]
                 if not self.passed(mark):
                     new.append(mark)
             elif not near(out, x, y).any():     # it clipped a block: that way is too low, or too high
@@ -159,6 +170,18 @@ class Experience:
     def add(self, path, crashed):
         """path: x, y of every step of an attempt."""
         path = np.asarray(path)
+        for x, y in self.stood:                 # how far did it stand there?
+            flat = abs(path[:, 1] - y) < 2.5
+            i = a = z = int(np.argmin(abs(path[:, 0] - x)))
+            while a > 0 and flat[a - 1]:
+                a -= 1
+            while z < len(path) - 1 and flat[z + 1]:
+                z += 1
+            l = (path[a, 0] + 15) // 30 * 30
+            r = max(round((path[z, 0] - 15) / 30) * 30, l + 30)
+            if flat[i] and not any(abs(f[2] + 15 - y) < 6 and f[0] < r and f[1] > l for f in self.floors):
+                self.floors.append((l, r, y - 15))
+        self.stood = []
         good = path[path[:, 0] < path[-1, 0] - 30] if crashed else path
         self.safe = np.vstack([self.safe, good])
         self.safe = self.safe[np.argsort(self.safe[:, 0], kind="stable")]

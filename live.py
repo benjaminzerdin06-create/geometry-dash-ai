@@ -3,11 +3,12 @@
     python live.py --eyes trial_long.npz [--attempts N] [--seconds S] [--keep NAME]
 
 Start a level first, with the game in a 1280x720 window. F8 stops it, and so does
-switching to another window. Four programs work side by side:
+switching to another window. Five programs work side by side:
 
     main     grabs the screen about 120 times a second and presses the button
     seer     follows the camera, labels pictures and builds the map of the level
     planner  follows the player's movement and plans the next second again and again
+    scout    after every attempt, looks for a way past the place of the crash
     dreamer  after every attempt, plans one careful route through all it knows so far
 """
 import argparse
@@ -28,9 +29,10 @@ import numpy as np
 
 from learn import MOST, Experience
 from look import ROOM, decide_seen, roomy
+from levels import PAD, SOLID
 from memory import CELL, HIGH, Map
-from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, doom, glide, index,
-                 plan, start_state, steer, step, trace)
+from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, USED, VY, Y, doom, glide, index,
+                 plan, start_state, steer, step, sturdiness, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
 WIDE = LENGTH // CELL + 200
@@ -40,6 +42,7 @@ LATE, LATEST = 7, 12            # frames between a decision and its first new bu
 CALM = 14                       # the same where the level is known already: time to compare more routes
 LAG = 3                         # steps the game needs to react to the button
 SIGHT = 318                     # units ahead that a picture shows clearly
+TURNS = 4                       # times that it looks for a sturdier route after every attempt
 KNOWN = 600                     # units ahead that it plans where the level is known already
 MANY = 400                      # routes that it compares there
 LOOK = 350                      # units that it looks ahead for a crash while repeating what worked
@@ -47,7 +50,7 @@ SLIP = 0.04                     # units that the position is corrected at most, 
 START = -0.5                    # units travelled when a new attempt first shows on the screen
 
 # numbers shared by the three programs
-QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALIVE, READY, DEATH, FIX, READY2, D_END, D_NEW, WON, LIFTED = range(20)
+QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALIVE, READY, DEATH, FIX, READY2, D_END, D_NEW, WON, LIFTED, D_GOOD = range(21)
 
 
 class Shared:
@@ -81,6 +84,16 @@ def planned(want, x):
     if not (a[4] and b[4]) or a[2] == SHIP or b[2] == SHIP:
         return np.nan
     return float(a[0] + (b[0] - a[0]) * (i - int(i)))
+
+
+def apart(want, i, y, frames=3):
+    """How far height y is from the path around frame i.
+
+    The same jump a moment earlier or later is still the same path, so it looks a few frames both ways.
+    """
+    part = want[max(i - frames, 0):i + frames + 1]
+    part = part[part[:, 4] > 0, 0]
+    return max(part.min() - y, y - part.max(), 0.0) if len(part) else 0.0
 
 
 def seer(name, eyes):
@@ -143,15 +156,18 @@ class Body:
         self.guess = []                 # step, height by physics alone, height seen
         self.states = []                # x, height, vertical speed, mode, upside down, standing
         self.whole = []                 # x and everything the simulator knows about the player there
+        self.last = None                # the last pad, ring or portal that it used
 
-    def flown(self, end):
-        """The path it really took, as something to follow next time."""
+    def flown(self, end, before):
+        """The path it really took, as something to follow next time. before = the path it followed."""
         q = np.array([v for v in self.states if v[0] <= end])
         out = np.zeros((FRAMES, 5), np.float32)
         x = ((np.arange(FRAMES) + 1) * FRAME + SPREAD - 1) * SPEED / HZ
         i = np.clip(np.searchsorted(q[:, 0], x), 0, len(q) - 1)
         out[:] = np.column_stack([np.interp(x, q[:, 0], q[:, 1]), np.interp(x, q[:, 0], q[:, 2]), q[i, 3], q[i, 4], x <= end])
         out[x > end] = 0
+        early = x < q[0, 0] - 3                 # it was not watching yet
+        out[early] = before[early]
         return out
 
     @property
@@ -191,13 +207,34 @@ class Body:
                     best = (off, (k * SPEED / HZ, y0, v, falls))
         return best[1]
 
+    def renumber(self, boxes):
+        """The map is cut out anew for every picture, so what the player used last has another number now."""
+        self.s[USED] = -1
+        if self.last is not None:
+            i = np.nonzero((boxes[:, 0] == self.last[0]) & (abs(boxes[:, 1:3] - self.last[1:3]) < 10).all(1))[0]
+            self.s[USED] = i[0] if len(i) else -1
+
+    def stands(self, ys, up, boxes):
+        """1 if it stands somewhere. At the top of a jump the height hardly changes for a moment either."""
+        if np.ptp(ys) >= 2.5:
+            return 0
+        x, foot = self.x, ys.mean() - 15 * up
+        b = boxes[(boxes[:, 0] == SOLID) & (boxes[:, 1] < x + 15) & (boxes[:, 3] > x - 15)]
+        if (abs(b[:, 4 if up > 0 else 2] - foot) < 6).any() or up > 0 and abs(foot - self.s[FLOOR]) < 6:
+            return 1
+        long = [v[1] for v in self.seen if v[0] > self.k - 40]          # nothing on the map, but it stays there
+        return int(self.k - self.seen[0][0] >= 24 and len(long) >= 4 and np.ptp(long) < 3)
+
     def watch(self, k, y, press, boxes, lo, hi, exp):
         """Moves on to step k, where the player was seen at height y."""
+        self.renumber(boxes)
         self.forward(k, press, boxes, lo, hi)
         self.k = k
         s = self.s
+        if s[USED] >= 0:
+            self.last = boxes[int(s[USED])].copy()
         self.path.append((self.x, y))
-        self.seen = (self.seen + [(k, y)])[-6:]
+        self.seen = (self.seen + [(k, y)])[-14:]
         miss = y - s[Y]
         self.guess = (self.guess + [(k, s[Y], y)])[-30:]
         if s[MODE] == SHIP:
@@ -212,27 +249,42 @@ class Body:
         self.odd += 1
         if self.odd >= 3 and len(self.seen) >= 4:       # something it did not know about happened
             ks, ys = np.array(self.seen[-4:]).T
-            slope = np.polyfit(ks - ks[-1], ys, 1)[0]
             up = -1 if s[FLIP] else 1
+            # gravity bends the path, so take that out before looking at its slope
+            ago = ks[-1] - ks
+            bend = up * (GRAVITY if s[MODE] == CUBE else 0.6 * GRAVITY) * K * K * ago * (ago - 1) / 2
+            speed = np.polyfit(-ago, ys + bend, 1)[0] / K
             pressed = any(press[max(q - SPREAD, 0) // FRAME] for q in range(k - 40, k))
-            speed = slope / K
             if speed * up > 5 and not pressed and s[VY] * up < 5:
                 at = self.thrown(up)
                 if at:
                     exp.bounce(*at[:3], s[FLIP], at[3], boxes)
-            s[Y], s[VY] = y, speed
-            s[GROUND] = 1 if np.ptp(ys) < 2.5 else 0
+            fell, s[Y], s[VY] = s[VY] * up < -4, y, speed
+            s[GROUND] = self.stands(ys, up, boxes)
+            if fell and up > 0 and np.ptp(ys) < 2.5 and ys.mean() > 20:     # it should be falling, but something holds it
+                b = boxes[(boxes[:, 0] == SOLID) & (boxes[:, 1] < self.x + 15) & (boxes[:, 3] > self.x - 15)]
+                if not (abs(b[:, 4] - ys.mean() + 15) < 6).any():
+                    exp.stood.append((self.x, float(ys.mean())))
+                s[GROUND] = 1
             if s[GROUND]:
                 s[VY] = 0
             self.odd = 0
         return miss
 
 
+def risk(boxes, end, presses):
+    """Crashes per unit when a route is played with small timing errors, and where they happen."""
+    share, fails = sturdiness(boxes, end, presses, tries=300)
+    return len(fails) / max(share * 300 * end + sum(fails), 1.0), fails
+
+
 def careful(boxes, sure, end):
     """Plans the level up to end with as much room around the ship as there is.
 
-    Returns the buttons, the path that goes with them and how far they get. The path has to come
-    from the same map as the buttons: with less room the same buttons lead somewhere else.
+    Gives sturdier and sturdier routes: after every one it tries out where small timing errors are
+    deadly, and there it is more careful the next time. Every route is its buttons, the path that goes
+    with them, how far they get and its risk. The path has to come from the same map as the buttons:
+    with less room the same buttons lead somewhere else.
     """
     for room in (*ROOM, 0):
         used = roomy(boxes, room) if room else boxes
@@ -242,9 +294,25 @@ def careful(boxes, sure, end):
     if not ok:                              # maybe something it saw is not really there
         other, x2, _ = plan(sure, end, keep=600)
         if x2 > x:
-            used, presses, x = sure, other, x2
-    way = trace(used, x + 60, presses)
-    return presses, way, min(x, way[-1, 0]) if len(way) else 0.0
+            used, presses, x, boxes = sure, other, x2, sure
+    wary, least = np.ones(int(end // 30) + 20), np.inf
+    for turn in range(TURNS):
+        way = trace(used, x + 60, presses)
+        if len(way) < 60:
+            return
+        chance, fails = risk(boxes, x, presses)
+        if chance < least:
+            least = chance
+            yield presses, way, min(x, way[-1, 0]), chance
+        spots, counts = np.unique(np.round(np.array(fails) / 50) * 50, return_counts=True)
+        weak = spots[np.argsort(-counts)][:4][np.sort(counts)[::-1][:4] >= 6]
+        if not len(weak) or turn == TURNS - 1:
+            return
+        for at in weak:                     # the mistake is made some way before the crash
+            wary[max(int((at - 200) // 30), 0):int((at + 30) // 30) + 1] *= 4
+        presses, new, _ = plan(used, end, keep=600, wary=wary)
+        if new < x - 1:
+            return
 
 
 def turn_back(whole, best, boxes, far, more, most=2000):
@@ -261,6 +329,9 @@ def turn_back(whole, best, boxes, far, more, most=2000):
             return None
         k, s = int(round(xs[i] * HZ / SPEED)), whole[i][1].copy()
         first = -(-k // FRAME)
+        on = np.nonzero((boxes[:, 0] == PAD) & (abs((boxes[:, 1] + boxes[:, 3]) / 2 - xs[i]) < 28) & (boxes[:, 2] <= s[Y] + 15)
+                        & (boxes[:, 4] >= s[Y] - 15))[0]
+        s[USED] = on[0] if len(on) else -1                  # this map has other numbers than the one it had then
         lo, hi = index(boxes, far + 400, max(xs[i] - 200, 0))
         for j in range(k, first * FRAME):                   # plans begin at a whole frame
             step(s, (j + 1) * SPEED / HZ, int(best[max(j - SPREAD, 0) // FRAME]), boxes, lo, hi)
@@ -289,32 +360,79 @@ def path_of(s, first, presses, before, boxes, lo, hi):
     return out
 
 
+def joins(way, presses, trail, lead, first):
+    """After how many frames of a new plan the player is back on the old path, or 0.
+
+    way = the path of the new plan; trail, lead = path and buttons of the old one; first = the
+    frame where the new plan begins.
+    """
+    n = min(len(way), len(trail) - first)
+    a, b = way[:n], trail[first:first + n]
+    same = presses[:n] == lead[first:first + n]
+    same[2:] &= same[1:-1] & same[:-2]          # a button remembers what was before
+    same[:2] = False
+    same &= (b[:, 4] > 0) & (a[:, 2] == b[:, 2]) & (a[:, 3] == b[:, 3]) & (a[:, 2] != SHIP)
+    same &= (abs(a[:, 0] - b[:, 0]) < 2) & (abs(a[:, 1] - b[:, 1]) < 0.4)
+    return int(np.argmax(same)) + 1 if same.any() else 0
+
+
+def newest(jobs):
+    """The last thing that was put into a queue, or None if nothing comes for a moment."""
+    try:
+        job = jobs.get(timeout=0.2)
+        while not jobs.empty():             # only the newest map matters
+            job = jobs.get()
+        return job
+    except queue.Empty:
+        return None
+
+
+def scout(name, crashes, found, jobs):
+    """Finds out how to get past the last crash. That takes longer than the pause between attempts."""
+    sh = Shared(name)
+    while not sh.n[QUIT]:
+        job = newest(crashes)
+        if job is None:
+            continue
+        exp, whole, best, far, stuck = job
+        known = sh.map().part(0, far + 330)
+        raw, back = (known.boxes(), known.boxes(True)), None
+        for exp.most in MOST:               # as careful as possible, but there must be a way
+            known = exp.fix(raw[0]), exp.fix(raw[1])
+            back = turn_back(whole, best, known[0], far, stuck % 6, 2000 if exp.most == MOST[-1] else 800)
+            if back or not whole or sh.n[QUIT]:
+                break
+        found.put((far, exp.most, back))
+        jobs.put((*known, far + 230, best[:int(max(far - 30, 0) / SPEED * HZ / FRAME)]))
+
+
 def dreamer(name, jobs):
     """Plans the known part of the level from start to end, more carefully than there is time for while playing."""
+    ctypes.windll.kernel32.SetPriorityClass(-1, 0x4000)     # playing comes first
     sh = Shared(name)
     n = sh.n
     while not n[QUIT]:
-        try:
-            job = jobs.get(timeout=0.2)
-            while not jobs.empty():             # only the newest map matters
-                job = jobs.get()
-        except queue.Empty:
+        job = newest(jobs)
+        if job is None:
             continue
-        boxes, sure, end = job
-        presses, way, x = careful(boxes, sure, end)
-        if len(way) < 60:
-            continue
-        rows = np.minimum(np.arange(1, len(presses) + 1) * FRAME + SPREAD - 1, len(way) - 1)
-        n[D_NEW] += 1                           # odd: being written
-        sh.dream[:] = 0
-        sh.dream[:len(presses)] = presses
-        sh.dwant[:] = 0
-        sh.dwant[:len(presses)] = np.column_stack([way[rows][:, [1, 3, 4, 6]], np.ones(len(rows))])
-        n[D_END] = x
-        n[D_NEW] += 1
+        boxes, sure, end, best = job
+        worked = None
+        for presses, way, x, chance in careful(boxes, sure, end):
+            if worked is None:                      # is it sturdier than what worked best so far?
+                worked = risk(boxes, len(best) * FRAME * SPEED / HZ, best)[0] if len(best) > 60 else np.inf
+            rows = np.minimum(np.arange(1, len(presses) + 1) * FRAME + SPREAD - 1, len(way) - 1)
+            n[D_NEW] += 1                           # odd: being written
+            sh.dream[:] = 0
+            sh.dream[:len(presses)] = presses
+            sh.dwant[:] = 0
+            sh.dwant[:len(presses)] = np.column_stack([way[rows][:, [1, 3, 4, 6]], np.ones(len(rows))])
+            n[D_END], n[D_GOOD] = x, chance < 0.7 * worked
+            n[D_NEW] += 1
+            if n[QUIT] or not jobs.empty():
+                break
 
 
-def planner(name, seed, log, memory, jobs):
+def planner(name, seed, log, memory, crashes, found):
     sh = Shared(name)
     n, level = sh.n, sh.map()
     exp = Experience(np.zeros((0, 7)), np.zeros((0, 7)))
@@ -329,6 +447,7 @@ def planner(name, seed, log, memory, jobs):
         level.sum[:, :wide], level.seen[:, :wide] = old["sum"], old["seen"]
         exp.deaths, exp.pads, exp.safe = [tuple(d) for d in old["deaths"]], old["pads"].tolist(), old["safe"]
         exp.maybe = [tuple(q) for q in old["maybe"]] if "maybe" in old else []
+        exp.floors = [tuple(q) for q in old["floors"]] if "floors" in old else []
         far, best = float(old["far"]), old["press"].copy()
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
@@ -337,8 +456,8 @@ def planner(name, seed, log, memory, jobs):
     body, ways, route, used, weak, back = None, None, 0.0, 0, False, None
     before, many = exp, MANY
     if far:
-        known = level.part(0, far + 330)
-        jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
+        crashes.put((copy.deepcopy(exp), whole, best.copy(), far, 0))
+    made = []                           # what it decided, to find out later why something went wrong
     while not n[QUIT]:
         if n[ATTEMPT] != tries or not n[ALIVE]:
             if body is not None and body.path:          # the attempt is over: learn from it
@@ -351,10 +470,17 @@ def planner(name, seed, log, memory, jobs):
                     for at in lifted:           # the height was wrong until there
                         path = path[(path[:, 0] < at - 300) | (path[:, 0] > at + 30)]
                     if len(path):               # without its end, where it crashed is not certain
-                        exp.add(path, path[-1, 0] == last_x)    # only real sightings: a line between them could cut a corner
+                        sure, at = path[-1, 0] == last_x, int(x / SPEED * HZ)
+                        if sure and 0 < at - body.k < 40:       # it went on for a moment after the last picture
+                            if body.s[MODE] == SHIP:            # it is steered, not flown by the planned buttons
+                                last_y = body.s[Y] + body.s[VY] * K * (at - body.k)
+                            else:
+                                last_y = body.forward(at, sh.press, boxes, lo, hi, body.s.copy())[Y]
+                            path = np.vstack([path, (x, last_y)])
+                        exp.add(path, sure)     # only real sightings: a line between them could cut a corner
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
                     if x > far + 20:
-                        far, stuck, redo, best, flown, whole = x, 0, 0.0, sh.press.copy(), body.flown(x - 20), body.whole
+                        far, stuck, redo, best, flown, whole, back = x, 0, 0.0, sh.press.copy(), body.flown(x - 20, sh.want), body.whole, None
                     else:
                         whole = body.whole if not whole and x > far - 60 else whole
                         stuck += 1
@@ -365,16 +491,13 @@ def planner(name, seed, log, memory, jobs):
                           + ("; late ones: picture {:.0f} ms old, map {:.0f} ms, plan {:.0f} ms".format(*np.median(slow, 0)[1:]) if slow else ""), file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
                 body, used, ways = None, -1, None
-                known = level.part(0, far + 330)
-                raw, back = (known.boxes(), known.boxes(True)), None
-                for exp.most in MOST:               # as careful as possible, but there must be a way
-                    known = exp.fix(raw[0]), exp.fix(raw[1])
-                    back = turn_back(whole, best, known[0], far, stuck % 6, 2000 if exp.most == MOST[-1] else 800)
-                    if back or not whole:
-                        break
-                jobs.put((*known, far + 230))
+                crashes.put((copy.deepcopy(exp), whole, best, far, stuck))
+            while not found.empty():                    # the scout has looked for a way past the crash
+                new_far, most, way = found.get()
+                if new_far == far:
+                    exp.most, back = most, way
             # repeating what worked is the most reliable; when that stays stuck, try a whole new route
-            if (weak or stuck % 3 == 2) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries \
+            if (weak or stuck % 3 == 2 or n[D_GOOD]) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries \
                     and n[D_END] > far - 50:
                 used, route = n[D_NEW], n[D_END]        # a new careful route is ready
                 sh.press[:], ways = sh.dream, sh.dwant.copy()
@@ -421,7 +544,7 @@ def planner(name, seed, log, memory, jobs):
 
         def known_boxes(sure=False):
             b = exp.fix(window.boxes(sure))
-            if stuck:                       # maybe something near the stuck place is not really there
+            if stuck and route < far + 50:  # maybe something near the stuck place is not really there
                 share = (0.1, 0.25, 0.5)[stuck % 3]
                 near = (b[:, 0] <= 1) & (b[:, 3] > far - 150) & (b[:, 1] < far + 350)
                 for i in np.nonzero(near)[0]:
@@ -442,16 +565,17 @@ def planner(name, seed, log, memory, jobs):
         body.whole.append((x, s.copy()))
         if s[MODE] != SHIP and s[GROUND] and 1 < abs(miss) < 14:
             n[FIX] = -0.3 * miss * PX
-        w = sh.want[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
+        now = min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)
+        w = sh.want[now]
         if x < start and (w[4] or s[MODE] != SHIP):     # repeat what worked; a ship needs a path to follow
-            lost = lost + 1 if w[4] and abs(w[0] - y) > (30 if w[2] == SHIP else 14) else 0
+            lost = lost + 1 if w[4] and apart(sh.want, now, y) > (30 if w[2] == SHIP else 14) else 0
             if lost >= 4:                               # off that path: improvise from here
                 start, left = 0.0, (round(x), round(y), round(float(w[0])))
                 same = 0
                 continue
             # it never comes back to exactly the same place, so look if the same buttons still work
             crash = doom(s, k, int(LOOK / SPEED * HZ), sh.press, sh.want, boxes, lo, hi) if x + SIGHT < far else 0.0
-            bad = bad + 1 if crash else 0
+            bad = bad + 1 if crash and abs(miss) < 5 else 0
             if bad < 3:
                 continue
             if crash - x < 130:                         # hurry
@@ -488,8 +612,10 @@ def planner(name, seed, log, memory, jobs):
             late += 1
             continue
         presses = decide_seen(boxes, lambda: known_boxes(True), x1, ahead, view, keep, old)
-        if not len(presses):
-            presses = np.array([int(tries) // 2 % 2] * 8, np.int8)
+        if not len(presses):                # no way: hope that what worked before still works
+            if crash:
+                continue
+            presses = lead[first:first + 8].copy() if x < far - 100 else np.array([int(tries) // 2 % 2] * 8, np.int8)
         took = (time.perf_counter() - n[ZERO]) * HZ / FRAME - k // FRAME
         if x + SIGHT < far and keep != 160:     # on a busy computer it has to compare fewer
             calm = calm[-19:] + [took]
@@ -504,7 +630,19 @@ def planner(name, seed, log, memory, jobs):
             if (first + len(presses)) * FRAME * SPEED / HZ < crash + 30:
                 continue
             start, left, same, bad, saved = 0.0, (round(x), round(y), round(float(w[0]))), 0, 0, saved + 1
-        sh.want[first:first + len(presses)] = path_of(ahead, first, presses, old[0], boxes, lo, hi)
+        made.append((tries, x, x1, s[Y], s[VY], ahead[Y], len(presses), *np.r_[np.nonzero(np.diff(np.r_[0, presses]))[0], [-1] * 3][:3]))
+        way = path_of(ahead, first, presses, old[0], boxes, lo, hi)
+        join = joins(way, presses, trail, lead, first) if (left or crash) and x < begin - 100 else 0
+        if join and (first + join) * FRAME * SPEED / HZ < begin:    # the plan leads back to the path that worked
+            keys, path = lead.copy(), trail.copy()
+            keys[:first], path[:first] = sh.press[:first], sh.want[:first]
+            keys[first:first + join], path[first:first + join] = presses[:join], way[:join]
+            if not doom(ahead, first * FRAME, join * FRAME + int(LOOK / SPEED * HZ), keys, path, boxes, lo, hi):
+                sh.press[first:], sh.want[first:] = keys[first:], path[first:]
+                start, lost, left, same, bad = begin, 0, None, 0, 0
+                rejoined += 1
+                continue
+        sh.want[first:first + len(presses)] = way
         sh.press[first:first + len(presses)] = presses
         sh.press[first + len(presses):first + len(presses) + 60] = 0
         plans += 1
@@ -515,10 +653,10 @@ def planner(name, seed, log, memory, jobs):
     known = level.part(0, far + 500)
     if memory:
         np.savez_compressed(memory, sum=known.sum, seen=known.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
-                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
+                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
                             whole=np.array([np.r_[v[0], v[1]] for v in whole]))
     np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=known.boxes(),
-             sure=known.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), allow_pickle=True)
+             sure=known.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), made=np.array(made), allow_pickle=True)
 
 
 # ---------------------------------------------------------------- main
@@ -627,9 +765,10 @@ def main():
 
     check = watch                           # stops the bot when the window is left or F8 is pressed
     sh = Shared()
-    n, jobs = sh.n, mp.Queue()
+    n, crashes, found, jobs = sh.n, mp.Queue(), mp.Queue(), mp.Queue()
     helpers = [mp.Process(target=seer, args=(sh.name, a.eyes), daemon=True),
-               mp.Process(target=planner, args=(sh.name, a.seed if a.pretend else int(time.time()) % 9999, a.log, a.keep, jobs), daemon=True),
+               mp.Process(target=planner, args=(sh.name, a.seed if a.pretend else int(time.time()) % 9999, a.log, a.keep, crashes, found), daemon=True),
+               mp.Process(target=scout, args=(sh.name, crashes, found, jobs), daemon=True),
                mp.Process(target=dreamer, args=(sh.name, jobs), daemon=True)]
     for p in helpers:
         p.start()

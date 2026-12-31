@@ -8,6 +8,7 @@ spots as see.py, and learns from the same recordings.
 """
 import argparse
 import time
+import zipfile
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -71,6 +72,23 @@ class Seer:
         return z.float().flatten(1).T.log_softmax(1).cpu().numpy()
 
 
+def fetch(path):
+    """Pictures and labels from a file straight to the graphics card, without needing much other memory."""
+    out = []
+    with zipfile.ZipFile(path) as z:
+        for key in "xy":
+            with z.open(key + ".npy") as f:
+                np.lib.format.read_magic(f)
+                shape, _, kind = np.lib.format.read_array_header_1_0(f)
+                t, size = torch.empty(shape, dtype=torch.uint8, device="cuda"), int(np.prod(shape[1:]))
+                assert kind == np.uint8
+                for i in range(0, shape[0], 256):
+                    n = min(256, shape[0] - i)
+                    t[i:i + n] = torch.frombuffer(bytearray(f.read(n * size)), dtype=torch.uint8).view(n, *shape[1:]).cuda()
+                out.append(t)
+    return out
+
+
 def change(x, y):
     """Different colours, brightness and noise, so that it learns shapes instead of one level's look."""
     n = len(x)
@@ -106,6 +124,7 @@ def main():
     a.add_argument("--rare", type=float, default=0.25, help="how much more rare things count")
     a.add_argument("--batch", type=int, default=32)
     a.add_argument("--drawn", type=int, default=0, help="also learn from this many pictures drawn by draw.py")
+    a.add_argument("--disguised", type=int, default=0, help="and from this many where blocks and spikes have other looks")
     a.add_argument("--mix", type=float, default=0.5, help="how much of the time it looks at those")
     a.add_argument("--out", default="eyes_gpu.pt")
     a = a.parse_args()
@@ -117,8 +136,7 @@ def main():
     torch.backends.cudnn.benchmark = True
     X, Y, test = [], [], {}
     for n in levels:
-        d = np.load(HERE / "data" / "small" / f"{n}.npz")
-        x, y = torch.from_numpy(d["x"]).cuda(), torch.from_numpy(d["y"]).cuda()
+        x, y = fetch(HERE / "data" / "small" / f"{n}.npz")
         if n in a.hold:
             test[n] = x, y
         else:
@@ -126,14 +144,18 @@ def main():
     # one part per level instead of joining them: that would need the memory twice
     sizes = np.array([len(x) for x in X])
     share = np.sqrt(sizes) / np.sqrt(sizes).sum()       # short levels count a little more
-    if a.drawn:
-        kept = HERE / "data" / "small" / f"drawn_{a.drawn}_{'_'.join(map(str, sorted(a.hold)))}.npz"
+    extra = []
+    for name, many, odd in (("drawn", a.drawn, 0.0), ("disguised", a.disguised, 1.0)):
+        if not many:
+            continue
+        kept = HERE / "data" / "small" / f"{name}_{many}_{'_'.join(map(str, sorted(a.hold)))}.npz"
         if not kept.exists():
-            np.savez(kept, **dict(zip("xy", draw.many(draw.layouts(a.hold), a.drawn))))
-        d = np.load(kept)
-        X.append(torch.from_numpy(d["x"]).cuda()), Y.append(torch.from_numpy(d["y"]).cuda())
-        sizes, share = np.append(sizes, len(d["x"])), np.append(share * (1 - a.mix), a.mix)
-        print(f"{len(d['x'])} drawn pictures ready after {time.time() - begin:.0f} s", flush=True)
+            np.savez(kept, **dict(zip("xy", draw.many(draw.layouts(a.hold), many, disguised=odd))))
+        x, y = fetch(kept)
+        X.append(x), Y.append(y), extra.append(len(x))
+        print(f"{len(x)} {name} pictures ready after {time.time() - begin:.0f} s", flush=True)
+    if extra:
+        sizes, share = np.append(sizes, extra), np.append(share * (1 - a.mix), a.mix * np.array(extra) / sum(extra))
     count = sum(torch.bincount(y.flatten().long(), minlength=14).double() for y in Y)
     weight = (count.sum() / (count + 1)).pow(a.rare).float()
     weight = (weight / weight[1]).clamp(max=12)
