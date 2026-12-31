@@ -57,7 +57,9 @@ class Experience:
                 r = 9.0 if b[0] == HAZARD else 4.0     # touching a spike kills; a block only from inside
                 side = r if b[0] == HAZARD else -2.0   # dropping off the end of a platform is not going through it
                 inside = (x + side > b[1]) & (x - side < b[3]) & (y + r > b[2]) & (y - r < b[4])
-                keep[i] = not inside.any()
+                # a block stays if the player stood on it, or hung under it, more often than it was inside
+                on = (np.minimum(abs(y - 15 - b[4]), abs(y + 15 - b[2])) < 3).sum() if b[0] == SOLID else 0
+                keep[i] = inside.sum() <= on
                 if keep[i] and b[0] == HAZARD:          # passed closely: it cannot reach into where the player was
                     for px, py in zip(x, y):
                         l, d, r1, u = out[i, 1:5]

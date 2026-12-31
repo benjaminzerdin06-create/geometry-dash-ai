@@ -29,7 +29,7 @@ import numpy as np
 from learn import MOST, Experience
 from look import ROOM, decide_seen, roomy
 from memory import CELL, HIGH, Map
-from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, doom, index,
+from sim import (CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, doom, glide, index,
                  plan, start_state, steer, step, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
@@ -47,7 +47,7 @@ SLIP = 0.04                     # units that the position is corrected at most, 
 START = -0.5                    # units travelled when a new attempt first shows on the screen
 
 # numbers shared by the three programs
-QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALIVE, READY, DEATH, FIX, READY2, D_END, D_NEW, WON = range(19)
+QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALIVE, READY, DEATH, FIX, READY2, D_END, D_NEW, WON, LIFTED = range(20)
 
 
 class Shared:
@@ -98,7 +98,7 @@ def seer(name, eyes):
             if n[ATTEMPT] == attempt:
                 continue
         if n[ATTEMPT] != attempt:
-            attempt, cam, added, arrows, sides = n[ATTEMPT], Camera(), -99, 0j, 0.0
+            attempt, cam, added, arrows, sides, off = n[ATTEMPT], Camera(), -99, 0j, 0.0, 0
         if n[SEQ] == last:
             continue
         seq = last = n[SEQ]
@@ -115,7 +115,11 @@ def seer(name, eyes):
             cam.nudge(max(min(n[FIX], 4.0), -4.0))
             n[FIX] = 0
         if x - added >= 22:
-            z, many = level.add(net, pic, x, floor, turn)
+            was = off
+            z, many, off = level.add(net, pic, x, floor, turn)
+            if off and abs(off - was) <= CELL:      # twice in a row: the camera was followed wrongly
+                cam.nudge(off * PX)
+                n[LIFTED], off = x, 0
             # the game's clock is a little faster than this one, which adds up to half a block in a
             # level. Blocks stand on a grid, so their sides show how far off the position is.
             arrows, sides = 0.97 * arrows + z, 0.97 * sides + many
@@ -331,7 +335,7 @@ def planner(name, seed, log, memory, jobs):
         whole = [(v[0], v[1:].copy()) for v in old["whole"]] if "whole" in old else []
     n[READY2] = 1
     body, ways, route, used, weak, back = None, None, 0.0, 0, False, None
-    before = exp
+    before, many = exp, MANY
     if far:
         known = level.part(0, far + 330)
         jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
@@ -340,10 +344,14 @@ def planner(name, seed, log, memory, jobs):
             if body is not None and body.path:          # the attempt is over: learn from it
                 x, path = n[DEATH], np.array(body.path)
                 path = path[path[:, 0] <= x]
+                last_y = path[-1, 1] if len(path) else 0.0
                 paths.append(path)
                 if len(path) > 8:
-                    before = copy.deepcopy(exp)
-                    exp.add(path, True)         # only real sightings: a line between them could cut a corner
+                    before, last_x = copy.deepcopy(exp), path[-1, 0]
+                    for at in lifted:           # the height was wrong until there
+                        path = path[(path[:, 0] < at - 300) | (path[:, 0] > at + 30)]
+                    if len(path):               # without its end, where it crashed is not certain
+                        exp.add(path, path[-1, 0] == last_x)    # only real sightings: a line between them could cut a corner
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
                     if x > far + 20:
                         far, stuck, redo, best, flown, whole = x, 0, 0.0, sh.press.copy(), body.flown(x - 20), body.whole
@@ -351,8 +359,8 @@ def planner(name, seed, log, memory, jobs):
                         whole = body.whole if not whole and x > far - 60 else whole
                         stuck += 1
                         redo = max(redo, far - x + 300) if x < start else redo
-                    print(f"died at {x:.0f}, height {path[-1, 1]:.0f}; furthest {far:.0f}, tries there {stuck}; "
-                          f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times, warned {saved} times; "
+                    print(f"died at {x:.0f}, height {last_y:.0f}; furthest {far:.0f}, tries there {stuck}; "
+                          f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times, warned {saved} times, height put right at {[round(v) for v in lifted]}; "
                           f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
                           + ("; late ones: picture {:.0f} ms old, map {:.0f} ms, plan {:.0f} ms".format(*np.median(slow, 0)[1:]) if slow else ""), file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
@@ -375,7 +383,8 @@ def planner(name, seed, log, memory, jobs):
                 continue
             tries, body, last = n[ATTEMPT], Body(), 0
             misses, ms, plans, late, slow, hurry = [], [], 0, 0, [], False
-            needs = []                                  # frames that the last quick plans took
+            lifted, n[LIFTED] = [], 0
+            needs, calm = [], []                        # frames that the last quick plans took, and the others
             start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
             lost, left, same, rejoined, bad, saved = 0, None, 0, 0, 0, 0
             lead, trail = sh.press.copy(), flown        # the buttons to repeat, and their path
@@ -396,6 +405,8 @@ def planner(name, seed, log, memory, jobs):
             time.sleep(0.0005)
             continue
         last, t, floor, row = n[S_SEQ], n[S_TIME], n[S_FLOOR], n[S_ROW]
+        if n[LIFTED]:
+            lifted, n[LIFTED] = lifted + [n[LIFTED]], 0
         begun = time.perf_counter()
         k = int((t - n[ZERO]) * HZ)
         if k <= body.k or np.isnan(row):
@@ -404,7 +415,8 @@ def planner(name, seed, log, memory, jobs):
         quick = min(max(int(np.ceil(np.quantile(needs, 0.8))) + 2, LATE), LATEST) if needs else LATE
         sight, keep, wide, wait = n[S_SIGHT], 160, 460, quick
         if x + SIGHT < far:                 # it has been here before: look further ahead, from memory
-            sight, keep, wide, wait = max(sight, min(far + 200, x + KNOWN + 40)), MANY, KNOWN + 260, CALM
+            sight, keep, wide = max(sight, min(far + 200, x + KNOWN + 40)), int(many), KNOWN + 260
+            wait = min(max(int(np.ceil(np.quantile(calm, 0.8))) + 2, LATE), CALM + 2) if calm else CALM
         window = level.part(max(x - 120, 0), x + wide)
 
         def known_boxes(sure=False):
@@ -478,8 +490,12 @@ def planner(name, seed, log, memory, jobs):
         presses = decide_seen(boxes, lambda: known_boxes(True), x1, ahead, view, keep, old)
         if not len(presses):
             presses = np.array([int(tries) // 2 % 2] * 8, np.int8)
-        if keep < MANY:
-            needs = needs[-19:] + [(time.perf_counter() - n[ZERO]) * HZ / FRAME - k // FRAME]
+        took = (time.perf_counter() - n[ZERO]) * HZ / FRAME - k // FRAME
+        if x + SIGHT < far and keep != 160:     # on a busy computer it has to compare fewer
+            calm = calm[-19:] + [took]
+            many = min(max(many * min(max(0.08 / (time.perf_counter() - mapped), 0.7), 1.15), 100), MANY)
+        else:
+            needs = needs[-19:] + [took]
         if (time.perf_counter() - n[ZERO]) * HZ > (first - 1) * FRAME:      # too slow this time
             late, hurry = late + 1, True
             slow.append((x, (begun - t) * 1000, (mapped - begun) * 1000, (time.perf_counter() - mapped) * 1000))
@@ -506,6 +522,39 @@ def planner(name, seed, log, memory, jobs):
 
 
 # ---------------------------------------------------------------- main
+class Helm:
+    """Knows where the ship is at any moment: from the last pictures and from what the button did since."""
+
+    def __init__(self):
+        self.t, self.y, self.v = None, 0.0, 0.0
+        self.keys = [(0.0, False)]              # when the button changed
+
+    def key(self, t, down):
+        if down != self.keys[-1][1]:
+            self.keys = self.keys[-30:] + [(t, down)]
+
+    def to(self, t, flip):
+        """Height and speed at time t."""
+        n = int(round((t - self.t) * HZ))
+        if n <= 0 or n > HZ:
+            return self.y, self.v
+        when = self.t + (np.arange(n) + 0.5 - LAG) / HZ         # a button works a little later
+        i = np.searchsorted([k[0] for k in self.keys], when) - 1
+        return glide(self.y, self.v, flip, np.array([k[1] for k in self.keys], np.int64)[np.maximum(i, 0)])
+
+    def see(self, t, y, v, flip):
+        """A picture taken at time t shows the ship at height y. v = its speed if this is the first one."""
+        if self.t is None or t - self.t > 0.5:
+            self.t, self.y, self.v = t, y, v
+            return
+        gap = t - self.t
+        self.y, self.v = self.to(t, flip)
+        self.t, miss = t, y - self.y
+        self.y += (1 - np.exp(-gap / 0.020)) * miss
+        self.v += (1 - np.exp(-gap / 0.060)) * miss / (0.040 * HZ * K)
+        self.v = min(max(self.v, -8.0), 8.0)
+
+
 class Scroll:
     """Notices the moment the level stops scrolling, which is how a crash looks.
 
@@ -598,8 +647,18 @@ def main():
             check()
             time.sleep(0.05)
         begin = time.perf_counter()
-        still, last, before, moving, start = 0, 0.0, [], 0.0, None
-        height = speed = down = 0.0
+        steer(*glide(0.0, 0.0, 0.0, np.zeros(2, np.int64)), 0.0, 0.0, 0.0)      # the first call is slow
+        last, before, start, helm = 0.0, [], None, Helm()
+
+        def push(down):
+            keys.set(down)
+            helm.key(time.perf_counter(), down)
+
+        def hold(w):
+            """Steers the ship to where it should be when the button works."""
+            y, v = helm.to(time.perf_counter() + LAG / HZ, w[3])
+            push(bool(steer(y, v, w[0], w[1], w[3])))
+
         quiet, met = time.perf_counter(), 0
         dead = True                             # first wait for a fresh start
         froze, trail, scroll, ends = None, [], Scroll(), []
@@ -610,7 +669,9 @@ def main():
                 if not dead:                    # the button has to change exactly on time
                     i = int(((time.perf_counter() - n[ZERO]) * HZ - SPREAD + LAG) / FRAME)
                     if 0 <= i < FRAMES and sh.want[i, 2] != SHIP:
-                        keys.set(bool(sh.press[i]))
+                        push(bool(sh.press[i]))
+                    elif 0 <= i < FRAMES and sh.want[i, 4] and helm.t:      # so does the ship, between pictures too
+                        hold(sh.want[i].copy())
                 time.sleep(0.0003)
                 continue
             frame = eyes.frame
@@ -637,7 +698,7 @@ def main():
                         break
                     n[ZERO], n[ALIVE], n[ATTEMPT] = start - START / SPEED, 1, tries
                     dead, start, seen_at, start_at, froze = False, None, t, t, None
-                    scroll = Scroll()
+                    scroll, helm.t = Scroll(), None
                     quiet = t
                 elif t - quiet > 8:
                     n[WON] = tries > 0
@@ -665,20 +726,14 @@ def main():
                     print(f"attempt {tries}: reached {good:.0f}", flush=True)
                 else:
                     i = min(max(int(((time.perf_counter() - n[ZERO]) * HZ - SPREAD + LAG) / FRAME), 0), FRAMES - 1)
-                    w = sh.want[i]
-                    if w[4] and w[2] == SHIP and row is not None:       # the ship is steered all the time
-                        y = (n[S_FLOOR] - row) / PX
-                        new = 1 - np.exp((last - t) / 0.026)    # by time: pictures do not come evenly
-                        speed += new * ((y - height) / max((t - last) * HZ * K, 1e-3) - speed)
-                        height = y
-                        # where it will be when the button works, not where it was in the picture
-                        soon = y + speed * K * ((time.perf_counter() - t) * HZ + LAG)
-                        keys.set(bool(steer(soon, speed, w[0], w[1], w[3])))
-                    else:
+                    w = sh.want[i].copy()
+                    if w[4] and w[2] == SHIP and (row is not None or helm.t):
                         if row is not None:
-                            height = (n[S_FLOOR] - row) / PX
-                        speed = float(w[1])
-                        keys.set(bool(sh.press[i]))
+                            helm.see(t, (n[S_FLOOR] - row) / PX, float(w[1]), w[3])
+                        hold(w)
+                    else:
+                        helm.t = None
+                        push(bool(sh.press[i]))
             last = t
     except Stop as e:
         print("stopped:", e)

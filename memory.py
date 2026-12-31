@@ -8,6 +8,7 @@ from see import COLS, H, KINDS, PLAYER, ROWS, UNIT, patches, shrink
 CELL = 5                        # units per map square
 HIGH = 160                      # squares above the floor that are remembered (800 units)
 SURE = 0.95                     # share of a column that must be solid to move a block off the grid
+LIFTS = np.arange(-15, 16)      # squares that the height may be wrong when it is compared with the map
 EDGES = ((COLS[:-1] + COLS[1:] + 1) / 2 - PLAYER) / UNIT       # the lines between spots, in units from the player
 R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
@@ -29,16 +30,51 @@ class Map:
         small.begin = a * CELL
         return small
 
+    def lift(self, p, ux, uy):
+        """How many units too low the height is, judged by what this map already knows about the place.
+
+        p = labels of spots at ux, uy. Moves the picture up and down over the map and looks where
+        blocks and spikes fall on blocks and spikes. 0 unless another height fits clearly better.
+        """
+        c = (ux // CELL).astype(int)
+        a, b = c.min(), c.max() + 1
+        seen = self.seen[:, a:b]
+        known = np.exp(self.sum[:, a:b] / np.maximum(seen, 1)[..., None])
+        known = (known[..., 1] + known[..., 2]) / known.sum(2)
+        here, fit = p[:, 1] + p[:, 2], np.full(len(LIFTS), -1.0)
+        if here.sum() < 40:                     # hardly anything to compare
+            return 0
+        r0, c = (uy // CELL).astype(int), c - a
+        for i, q in enumerate(LIFTS):
+            r = r0 + q
+            g = (r >= 0) & (r < HIGH)
+            g[g] = seen[r[g], c[g]] >= 2
+            if g.sum() >= 300:
+                s, k = here[g], known[r[g], c[g]]
+                fit[i] = 1 - np.abs(s - k).sum() / (s.sum() + k.sum() + 1e-6)
+        i = int(fit.argmax())
+        apart = fit[abs(LIFTS - LIFTS[i]) >= 3].max()
+        if abs(LIFTS[i]) < 2 or fit[i] < 0.5 or fit[i] < fit[len(LIFTS) // 2] + 0.15 or fit[i] < apart + 0.05:
+            return 0
+        return int(LIFTS[i]) * CELL
+
     def add(self, net, picture, x, floor, turn=None):
-        """Adds what a picture shows. x = player's position, floor = the floor's row in 720p."""
+        """Adds what a picture shows. x = player's position, floor = the floor's row in 720p.
+
+        Returns where the sides of blocks are, see wave(), and how many units too low the height
+        seems to be. A picture at the wrong height is not added.
+        """
         ux = x + (C0 + 0.5 - PLAYER) / UNIT
         uy = (floor * H / 720 - R0 - 0.5) / UNIT
-        grid = 0j, 0.0
+        grid, off = (0j, 0.0), 0
         use = (uy > 0) & (uy < HIGH * CELL) & (ux > 0) & (abs(ux - x) > 25)   # not the player itself
         if hasattr(net, "scan"):        # the big network on the graphics card sees the whole picture at once
             p = np.exp(net.scan(picture))
             grid = wave(p[:, 1].reshape(len(ROWS), -1), x)
             p = p[use]
+            off = self.lift(p, ux[use], uy[use])
+            if off:
+                return *grid, off
         elif turn is not None:          # to be quick: every second spot, and only ahead
             use &= (ux > x + 25) & ((R0 // 2 + C0 // 2 + turn) % 2 == 0)
         if not hasattr(net, "scan"):
@@ -49,7 +85,7 @@ class Map:
         r, c = (uy[use] // CELL).astype(int), (ux[use] // CELL).astype(int)
         np.add.at(self.sum, (r, c), p)
         np.add.at(self.seen, (r, c), 1)
-        return grid
+        return *grid, off
 
     def labels(self):
         """The label from see.NAMES for every square."""

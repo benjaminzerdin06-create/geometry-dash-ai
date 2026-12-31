@@ -346,6 +346,17 @@ def steer(y, vy, want_y, want_vy, flip):
 
 
 @njit(cache=True)
+def glide(y, v, flip, buttons):
+    """Height and speed of a ship after one step for every one of these buttons."""
+    up = -1.0 if flip else 1.0
+    v *= up
+    for b in buttons:
+        v = min(max(v + thrust(v, b), -6.4), 8.0)
+        y += v * up * K
+    return y, v * up
+
+
+@njit(cache=True)
 def doom(start, k, n, press, want, boxes, lo, hi):
     """Where the player crashes if it goes on with these buttons for n more steps from step k, or 0.
 
