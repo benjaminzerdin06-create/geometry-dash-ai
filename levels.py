@@ -18,7 +18,7 @@ LABELS = ["solid", "hazard", "portal", "pad", "orb"]
 # Actions: portals 0 cube, 1 ship, 2 ball, 10 normal gravity, 11 flipped gravity.
 #          pads and orbs 0 yellow, 1 pink, 2 blue.
 OBJECTS = {}
-for i in (1, 2, 3, 4, 5, 6, 7):
+for i in (1, 2, 3, 4, 6, 7):         # 5 is only painted filling
     OBJECTS[i] = (SOLID, 30, 30, 0, 0)
 OBJECTS[40] = (SOLID, 30, 14, 0, 0)
 for i in (62, 65, 66, 68):          # thin platforms: middle, right end, left end, single
@@ -43,7 +43,7 @@ OBJECTS[141] = (ORB, 36, 36, 0, 1)
 OBJECTS[84] = (ORB, 36, 36, 0, 2)
 
 # Known to be decoration, colour changes, coins or mirror portals.
-IGNORED = {15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 41,
+IGNORED = {5, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 41,
            45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 104, 105, 106,
            107, 142}
 
@@ -86,6 +86,8 @@ class Level:
             rows.append((label, x - w / 2, y - h / 2, x + w / 2, y + h / 2, action, y))
         rows.sort(key=lambda r: r[1])
         self.boxes = np.array(rows, np.float64)
+        # where the screen turns into its mirror image (True) and back
+        self.mirrors = sorted((float(o["2"]), o["1"] == "45") for o in objects if o["1"] in ("45", "46"))
         self.end = max(float(o["2"]) for o in objects) + 340
 
 

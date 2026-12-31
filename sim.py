@@ -176,7 +176,7 @@ def step(s, x, press, boxes, lo, hi):
                 s[FLIP] = 0.0 if s[FLIP] else 1.0
                 s[VY] = up * (JUMP * 0.8 if kind == 4 else 12.0) * scale * (-1 if kind == 4 else 1)
             elif kind == 3:
-                s[VY] = up * (16.0 if act == 0 else 10.4) * scale
+                s[VY] = up * (16.0 if act == 0 else 10.4) * (0.6 if mode == BALL else 1.0)
             else:
                 s[VY] = up * JUMP * (1.0 if act == 0 else 0.72) * scale
     s[Y] = y
@@ -288,12 +288,26 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000):
         key = np.column_stack([np.round(new[:, Y] * 1.0), np.round(new[:, VY] * 2),
                                new[:, [MODE, FLIP, GROUND, HELD, FRESH]],
                                past, np.clip(new[:, SINCE], -12, 14) // 4 + 3,
-                               np.minimum(new[:, FIRED], 12) // 4]).astype(np.int64)
+                               np.minimum(new[:, FIRED], 12) // 4,
+                               # where the early and late copies are matters too
+                               np.clip((trio[:, 0, Y] - new[:, Y]) / 5, -20, 20).round() + 20,
+                               np.clip((trio[:, 2, Y] - new[:, Y]) / 5, -20, 20).round() + 20,
+                               np.round((trio[:, 0, VY] - new[:, VY]) / 4) + 10,
+                               np.round((trio[:, 2, VY] - new[:, VY]) / 4) + 10]).astype(np.int64)
         code = np.zeros(len(key), np.int64)
         for col in key.T:
-            code = code * 4099 + col
+            code = code * 4099 + col        # wraps around, which is fine for a hash
         _, first = np.unique(code, return_index=True)
-        first = np.sort(first)[:keep]
+        first = np.sort(first)
+        if len(first) > keep:       # keep the best few at every height, so no path is forgotten
+            q = new[first]
+            group = (np.round(q[:, Y] / 10) * 8 + q[:, MODE] * 2 + q[:, FLIP]).astype(np.int64)
+            by = np.argsort(group, kind="stable")
+            g = group[by]
+            begin = np.maximum.accumulate(np.where(np.r_[True, g[1:] != g[:-1]], np.arange(len(g)), 0))
+            rank = np.empty(len(g), np.int64)
+            rank[by] = np.arange(len(g)) - begin
+            first = first[np.sort(np.argsort(rank, kind="stable")[:keep])]
         states, old, cost = trio[first], past[first], score[first]
         history.append(parent[first])
         x += FRAME * SPEED / HZ

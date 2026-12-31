@@ -32,3 +32,5 @@ py -3.12 -m venv .venv
 | Dry Out | **beaten**, first attempt |
 | Base After Base | **beaten** |
 | Can't Let Go | **beaten**, with one coin |
+| Jumper | **beaten**, first attempt |
+| Time Machine | **beaten**, first attempt, with two coins |

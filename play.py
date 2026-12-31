@@ -28,6 +28,7 @@ PX = H / 320                    # pixels per unit
 PLAYER = 469.5                  # the player's screen x
 FLOOR_ROW = 514.7               # the floor's screen row while the camera is low
 VK_F8 = 0x77
+TURN = 0.7                      # seconds a mirror portal takes to flip the picture
 
 
 PICTURES = []
@@ -49,12 +50,16 @@ class Eyes(threading.Thread):
         self.frame = None
         self.still = 0.0                 # how long the picture has not been scrolling
         self.old = None
+        self.mirror = False              # the level is shown as its mirror image
+        self.turning = False             # the picture is flipping over right now
 
     def run(self):
         with mss.MSS() as m:
             while self.on:
                 t = time.perf_counter()
                 f = np.frombuffer(m.grab(self.area).bgra, np.uint8).reshape(H, W, 4)
+                if self.mirror:
+                    f = f[:, ::-1]
                 self.frame = f
                 self.watch(t, f)
                 self.now = (t, self.player(f), self.spike(f))
@@ -118,7 +123,7 @@ class Place(threading.Thread):
     def offset(self, frame, x):
         """How many units the real position is ahead of x, or None if unclear."""
         a, b = self.LEFT, self.RIGHT
-        grey = cv2.cvtColor(frame[40:510, a - 30:b + 30], cv2.COLOR_BGRA2GRAY)
+        grey = cv2.cvtColor(np.ascontiguousarray(frame[40:510, a - 30:b + 30]), cv2.COLOR_BGRA2GRAY)
         edge = np.minimum(np.abs(cv2.Sobel(grey, cv2.CV_32F, 1, 0)), 400).sum(0)
         edge = edge - np.median(edge)
         cols = PLAYER + (self.sides[:, 0] - x) * PX - (a - 30)
@@ -141,7 +146,7 @@ class Place(threading.Thread):
             zero, frame, t = self.zero, self.eyes.frame, self.eyes.now[0]
             if zero is None:
                 recent = []
-            if zero is None or frame is None or (t - zero) * SPEED < 700:
+            if zero is None or frame is None or self.eyes.turning or (t - zero) * SPEED < 700:
                 continue
             x = (t - zero) * SPEED
             d = self.offset(frame, x)
@@ -200,6 +205,7 @@ def sync(eyes, first, limit=6.0):
 
 
 def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
+    eyes.mirror = eyes.turning = False
     got = sync(eyes, first)
     if got is None:
         return None
@@ -215,6 +221,12 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
         now = time.perf_counter()
         i = int((now - zero + delay - SPREAD / HZ) / frame_time)
         t, row, _ = eyes.now
+        here = (now - zero) * SPEED
+        passed = [m for m in lv.mirrors if m[0] < here]
+        eyes.mirror = bool(passed) and passed[-1][1]
+        eyes.turning = bool(passed) and here - passed[-1][0] < TURN * SPEED
+        if eyes.turning:
+            row = None
         k = min(max(int((t - zero) * HZ), 0), len(want) - 1)
         if want[k, 4] == SHIP:
             if ship_since is None:
@@ -245,7 +257,7 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
             if shots and path[-1][0] >= shots[0]:
                 PICTURES.append((path[-1][0], eyes.frame.copy()))
                 shots.pop(0)
-            gone = gone + 1 if row is None else 0
+            gone = gone + 1 if row is None and not eyes.turning else 0
             if missing > 6 or eyes.still > 0.5 or gone > 70:
                 break
         if now - zero > lv.end / SPEED + 1:
