@@ -1,0 +1,354 @@
+"""A small copy of Geometry Dash's physics, and a planner that finds safe button presses.
+
+The simulator runs 240 steps a second. The planner may change the button every
+FRAME steps, keeps every distinct state it can reach, and picks the route that
+stays furthest from danger.
+"""
+import numpy as np
+from numba import njit
+
+HZ = 240
+FRAME = 4
+SPEED = 311.58                  # units a second at normal speed
+K = 54.0 / HZ                   # the game's own time unit, per step
+GRAVITY, JUMP = 0.958199, 11.180032
+CUBE, SHIP, BALL = 0, 1, 2
+# state columns
+Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE = range(11)
+NS = 11
+CELL = 30.0
+LATE = 8                        # steps a press may be late without failing
+
+
+def start_state():
+    s = np.zeros(NS)
+    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = 15, 1, 1e9, -1, 99
+    return s
+
+
+def index(boxes, end):
+    """For every 30-unit column, the range of boxes that may touch it."""
+    n = int(end // CELL) + 3
+    lo = np.zeros(n, np.int64)
+    hi = np.zeros(n, np.int64)
+    for c in range(n):
+        a, b = c * CELL - 25, (c + 1) * CELL + 50
+        hit = np.nonzero((boxes[:, 1] < b) & (boxes[:, 3] > a))[0]
+        if len(hit):
+            lo[c], hi[c] = hit[0], hit[-1] + 1
+    return lo, hi
+
+
+@njit(cache=True)
+def step(s, x, press, boxes, lo, hi):
+    """Moves state s one step to position x. Returns how close danger is (0 = dead)."""
+    if s[HELD] == 0 and press:
+        s[FRESH] = 1
+    elif not press:
+        s[FRESH] = 0
+    if press:                   # SINCE counts steps since release, or minus the steps held
+        s[SINCE] = max(min(s[SINCE], 0) - 1, -99) if s[HELD] else -1
+    else:
+        s[SINCE] = 1 if s[HELD] else min(s[SINCE] + 1, 99)
+    s[HELD] = 1 if press else 0
+    up = -1.0 if s[FLIP] else 1.0
+    mode = int(s[MODE])
+    v = s[VY] * up              # speed away from the ground
+    if mode == CUBE:
+        if s[GROUND] and press:
+            v = JUMP
+            s[GROUND] = 0
+            s[FRESH] = 0
+        else:
+            v = max(v - GRAVITY * K, -15.0)
+    elif mode == BALL:
+        if s[GROUND] and s[FRESH]:
+            s[FLIP] = 0.0 if s[FLIP] else 1.0
+            s[FRESH] = 0
+            s[GROUND] = 0
+            up = -up
+            v = -JUMP * 0.3
+        else:
+            v = max(v - GRAVITY * 0.6 * K, -15.0)
+    else:
+        falling = v < 0
+        a = -1.0 if press else (0.8 if falling else 1.2)
+        boost = 0.5 if press and falling else 0.4
+        v = min(max(v - GRAVITY * K * a * boost, -6.4), 8.0)
+    s[VY] = v * up
+    s[Y] += s[VY] * K
+    s[GROUND] = 0
+
+    near = 30.0
+    y = s[Y]
+    # floor and ceiling
+    if y <= s[FLOOR] + 15:
+        y = s[FLOOR] + 15
+        if s[FLIP] and mode == CUBE:
+            return 0.0
+        if s[VY] < 0:
+            s[VY] = 0
+        s[GROUND] = 0 if s[FLIP] else 1
+    if y >= s[CEIL] - 15:
+        y = s[CEIL] - 15
+        if s[VY] > 0:
+            s[VY] = 0
+        s[GROUND] = 1 if s[FLIP] else 0
+    if y > 2000:
+        return 0.0
+
+    if mode == SHIP:
+        near = min(near, max(min(y - 15 - s[FLOOR], s[CEIL] - 15 - y), 0.5))
+    c = int(x // CELL)
+    if c < 0 or c >= len(lo):
+        s[Y] = y
+        return near
+    for i in range(lo[c], hi[c]):
+        l, b, r, t = boxes[i, 1], boxes[i, 2], boxes[i, 3], boxes[i, 4]
+        kind = int(boxes[i, 0])
+        if kind == 1:           # hazard: any touch kills
+            gx = max(l - (x + 15), (x - 15) - r)
+            gy = max(b - (y + 15), (y - 15) - t)
+            gap = max(gx, gy)
+            if gap <= 0:
+                return 0.0
+            near = min(near, gap)
+            continue
+        if kind == 0 and mode == SHIP and l < x + 50 and r > x - 15:
+            near = min(near, max(max(b - (y + 15), (y - 15) - t), 0.5))   # keep off walls
+        if x + 15 <= l or x - 15 >= r or y + 15 < b or y - 15 > t:
+            continue
+        if kind == 0:           # solid: land on it, or crash into its side
+            slack = 10.0
+            top = y - 15 >= t - slack and s[VY] <= 0
+            bottom = y + 15 <= b + slack and s[VY] >= 0
+            if top and (mode != CUBE or not s[FLIP]):
+                y = t + 15
+                s[VY] = 0
+                if not s[FLIP]:
+                    s[GROUND] = 1
+            elif bottom and (mode != CUBE or s[FLIP]):
+                y = b - 15
+                s[VY] = 0
+                if s[FLIP]:
+                    s[GROUND] = 1
+            elif x + 4.5 > l and x - 4.5 < r and y + 4.5 > b and y - 4.5 < t:
+                return 0.0
+        elif kind == 2:
+            if s[USED] == i:
+                continue
+            s[USED] = i
+            act = int(boxes[i, 5])
+            if act >= 10:
+                flip = 1.0 if act == 11 else 0.0
+                if flip != s[FLIP]:
+                    s[FLIP] = flip
+                    s[VY] *= 0.5
+            elif act != mode:
+                s[MODE] = act
+                mode = act
+                s[VY] *= 0.5
+                if act == CUBE:
+                    s[FLOOR], s[CEIL] = 0, 1e9
+                else:
+                    tall = 300.0 if act == SHIP else 240.0
+                    base = np.floor((boxes[i, 6] - tall / 2) / 30.0) * 30.0
+                    s[FLOOR] = max(0.0, base)
+                    s[CEIL] = s[FLOOR] + tall
+        else:                   # pads fire on touch, orbs on a fresh press
+            if s[USED] == i or (kind == 4 and not s[FRESH]):
+                continue
+            s[USED] = i
+            s[FRESH] = 0
+            s[GROUND] = 0
+            up = -1.0 if s[FLIP] else 1.0
+            act = int(boxes[i, 5])
+            scale = 0.7 if mode == BALL else 1.0
+            if act == 2:
+                s[FLIP] = 0.0 if s[FLIP] else 1.0
+                s[VY] = up * (JUMP * 0.8 if kind == 4 else 12.0) * scale * (-1 if kind == 4 else 1)
+            elif kind == 3:
+                s[VY] = up * (16.0 if act == 0 else 10.4) * scale
+            else:
+                s[VY] = up * JUMP * (1.0 if act == 0 else 0.72) * scale
+    s[Y] = y
+    return near
+
+
+@njit(cache=True)
+def expand(states, cost, x0, boxes, lo, hi, comfort, toggle):
+    """Tries the button up and down for one frame from every state."""
+    n = len(states)
+    out = np.empty((2 * n, NS))
+    score = np.empty(2 * n)
+    parent = np.empty(2 * n, np.int64)
+    m = 0
+    for i in range(n):
+        for press in (0, 1):
+            s = states[i].copy()
+            total = cost[i]
+            if press != s[HELD]:
+                total += toggle
+            if press and s[MODE] != SHIP:
+                total += 0.05       # no pointless holding
+            if not press and s[HELD] and s[SINCE] > -12:
+                total += 20.0 * (12 + s[SINCE]) / 12 + 5    # very short tap
+            if press and not s[HELD] and s[MODE] != SHIP and s[GROUND]:
+                late = s.copy()         # would a slightly late press still work?
+                for k in range(LATE):
+                    if step(late, x0 + (k + 1) * SPEED / HZ, 0, boxes, lo, hi) <= 0 or not late[GROUND]:
+                        total += 60.0 * (LATE - k) / LATE
+                        break
+            alive = True
+            for k in range(FRAME):
+                was = s[GROUND]
+                near = step(s, x0 + (k + 1) * SPEED / HZ, press, boxes, lo, hi)
+                if near <= 0:
+                    alive = False
+                    break
+                room = 25.0 if s[MODE] == SHIP else comfort
+                if near < room:
+                    total += (room - near) ** 2 * (0.1 if s[MODE] == SHIP else 1.0)
+                if s[MODE] == SHIP:
+                    total += 0.25 * s[VY] ** 2          # gentle flight leaves room to correct
+                if s[MODE] == CUBE and s[GROUND] and not was and 0 < s[SINCE] < 14:
+                    total += 60.0 * (14 - s[SINCE]) / 14    # let go just before landing: risky
+            if alive:
+                out[m] = s
+                score[m] = total
+                parent[m] = i * 2 + press
+                m += 1
+    return out[:m], score[:m], parent[:m]
+
+
+def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000):
+    """Best button for every frame until end. Returns (presses, furthest x, reached end)."""
+    lo, hi = index(boxes, end)
+    states = (start_state() if start is None else start)[None].copy()
+    cost = np.zeros(1)
+    history = []
+    while x < end:
+        new, score, parent = expand(states, cost, x, boxes, lo, hi, comfort, toggle)
+        if not len(new):
+            break
+        order = np.argsort(score, kind="stable")
+        new, score, parent = new[order], score[order], parent[order]
+        key = np.column_stack([np.round(new[:, Y] * 1.0), np.round(new[:, VY] * 2),
+                               new[:, [MODE, FLIP, GROUND, HELD, FRESH]],
+                               np.clip(new[:, SINCE], -12, 14) // 4 + 3]).astype(np.int64)
+        code = np.zeros(len(key), np.int64)
+        for col in key.T:
+            code = code * 4099 + col
+        _, first = np.unique(code, return_index=True)
+        first = np.sort(first)[:keep]
+        states, cost = new[first], score[first]
+        history.append(parent[first])
+        x += FRAME * SPEED / HZ
+    presses = []
+    if history:
+        i = int(np.argmin(cost))
+        for h in reversed(history):
+            presses.append(int(h[i]) & 1)
+            i = int(h[i]) >> 1
+    return np.array(presses[::-1], np.int8), x, x >= end
+
+
+@njit(cache=True)
+def run(presses, shifts, boxes, lo, hi):
+    """Plays a plan with every button change moved by its own shift. Returns the x reached."""
+    s = np.zeros(NS)
+    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = 15, 1, 1e9, -1, 99
+    x, now, change = 0.0, 0, 0
+    n = len(presses) * FRAME
+    edges = [i for i in range(1, len(presses)) if presses[i] != presses[i - 1]]
+    for k in range(n):
+        while change < len(edges) and k >= edges[change] * FRAME + shifts[change]:
+            now = presses[edges[change]]
+            change += 1
+        x += SPEED / HZ
+        if step(s, x, now, boxes, lo, hi) <= 0:
+            return x
+    return x
+
+
+@njit(cache=True)
+def steer(y, vy, want_y, want_vy):
+    """Ship control: hold the button when the ship will soon be below the planned path."""
+    return 1 if (y - want_y) + 6.0 * (vy - want_vy) < 0 else 0
+
+
+@njit(cache=True)
+def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
+    """Like run(), but ship sections are steered using late, noisy height readings."""
+    s = np.zeros(NS)
+    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = 15, 1, 1e9, -1, 99
+    x, now, change = 0.0, 0, 0
+    n = len(presses) * FRAME
+    ys, vs = np.zeros(n + 1), np.zeros(n + 1)
+    edges = [i for i in range(1, len(presses)) if presses[i] != presses[i - 1]]
+    for k in range(n):
+        while change < len(edges) and k >= edges[change] * FRAME + shifts[change]:
+            now = presses[edges[change]]
+            change += 1
+        press = now
+        if s[MODE] == SHIP and k > lag:
+            if k % 2 == 0:
+                held = steer(ys[k - lag] + noise[k], vs[k - lag], want[k - lag, 1], want[k - lag, 3])
+            press = held
+        else:
+            held = now
+        x += SPEED / HZ
+        if step(s, x, press, boxes, lo, hi) <= 0:
+            return x
+        ys[k + 1], vs[k + 1] = s[Y], s[VY]
+    return x
+
+
+def trace(boxes, end, presses):
+    """The planned path: x, y, button, vertical speed, mode, floor for every step."""
+    lo, hi = index(boxes, end)
+    s, x, out = start_state(), 0.0, []
+    for p in presses:
+        for _ in range(FRAME):
+            x += SPEED / HZ
+            if step(s, x, int(p), boxes, lo, hi) <= 0:
+                return np.array(out)
+            out.append((x, s[Y], p, s[VY], s[MODE], s[FLOOR]))
+    return np.array(out)
+
+
+def sturdiness(boxes, end, presses, spread=1.5, tries=200, seed=0):
+    """Plays the plan with random timing errors. Returns (share finished, where it failed)."""
+    lo, hi = index(boxes, end)
+    rng = np.random.default_rng(seed)
+    n = int((np.diff(presses) != 0).sum())
+    want = trace(boxes, end, presses)
+    want = np.vstack([want, want[-1:]])
+    xs = [fly(presses, want, np.round(rng.normal(rng.normal(0, spread / 2), spread, n)),
+              rng.normal(0, 1.0, len(want)), 4, boxes, lo, hi) for _ in range(tries)]
+    done = len(presses) * FRAME * SPEED / HZ - 2
+    fails = [x for x in xs if x < done]
+    return 1 - len(fails) / tries, sorted(fails)
+
+
+if __name__ == "__main__":
+    import json
+    import sys
+    import time
+    from pathlib import Path
+
+    from levels import Level
+    for n in map(int, sys.argv[1:] or ["1"]):
+        lv = Level(n)
+        t = time.time()
+        p, x, ok = plan(lv.boxes, lv.end)
+        share, fails = sturdiness(lv.boxes, lv.end, p)
+        spots, counts = np.unique(np.round(np.array(fails) / 50) * 50, return_counts=True)
+        worst = sorted(zip(counts.tolist(), spots.tolist()), reverse=True)[:6]
+        if ok:
+            out = Path(__file__).parent / "routes" / f"{n}.json"
+            out.parent.mkdir(exist_ok=True)
+            out.write_text(json.dumps({"presses": "".join(map(str, p))}))
+        print(f"level {n}: {'route found' if ok else 'stuck'} at {100 * x / lv.end:.0f}% "
+              f"(x={x:.0f}), {int((np.diff(p) == 1).sum())} presses, {time.time() - t:.1f}s, "
+              f"finishes {100 * share:.0f}% with timing errors, weak spots (count, x) {worst}", flush=True)

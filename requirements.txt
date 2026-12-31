@@ -1,0 +1,5 @@
+numpy
+numba
+mss
+opencv-python
+pywin32
