@@ -351,7 +351,9 @@ def main():
         saved.parent.mkdir(parents=True, exist_ok=True)
         saved.write_text(json.dumps({"presses": "".join(map(str, presses))}))
     # the first thing the start detector will see: a spike's centre or a block's left side
-    low = lv.boxes[(lv.boxes[:, 0] <= HAZARD) & (lv.boxes[:, 2] < 10) & (lv.boxes[:, 4] > 8)][0]
+    # (things nearer than 260 units go by before it is ready)
+    low = lv.boxes[(lv.boxes[:, 0] <= HAZARD) & (lv.boxes[:, 2] < 10) & (lv.boxes[:, 4] > 8)]
+    low = low[low[:, 1] > 260][0]
     first = float(low[1] if low[0] == SOLID else (low[1] + low[3]) / 2)
 
     win = win32gui.FindWindow(None, TITLE)

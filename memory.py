@@ -11,15 +11,29 @@ R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
 
 class Map:
-    def __init__(self, length):
-        self.sum = np.zeros((HIGH, int(length // CELL) + 200, 14), np.float32)
-        self.seen = np.zeros(self.sum.shape[:2], np.float32)
+    begin = 0                   # where this map starts, in units
 
-    def add(self, net, picture, x, floor):
+    def __init__(self, length, store=None):
+        """store: arrays to use, when several programs share one map."""
+        if store is None:
+            store = (np.zeros((HIGH, int(length // CELL) + 200, 14), np.float32),
+                     np.zeros((HIGH, int(length // CELL) + 200), np.float32))
+        self.sum, self.seen = store
+
+    def part(self, begin, end):
+        """Only the stretch from begin to end, which is much faster to turn into hitboxes."""
+        a, b = max(int(begin // 30) * 30 // CELL, 0), int(end // CELL) + 1
+        small = Map(0, (self.sum[:, a:b], self.seen[:, a:b]))
+        small.begin = a * CELL
+        return small
+
+    def add(self, net, picture, x, floor, turn=None):
         """Adds what a picture shows. x = player's position, floor = the floor's row in 720p."""
         ux = x + (C0 + 0.5 - PLAYER) / UNIT
         uy = (floor * H / 720 - R0 - 0.5) / UNIT
         use = (uy > 0) & (uy < HIGH * CELL) & (ux > 0) & (abs(ux - x) > 25)   # not the player itself
+        if turn is not None:            # to be quick: every second spot, and only ahead
+            use &= (ux > x + 25) & ((R0 // 2 + C0 // 2 + turn) % 2 == 0)
         z = net.run(patches(shrink(picture), R0[use], C0[use]))[-1]
         z -= z.max(1, keepdims=True)
         p = np.exp(z)
@@ -47,6 +61,11 @@ class Map:
             for l, e in runs(full[r]):
                 rows.append([SOLID, l * 30, r * 30, e * 30, r * 30 + 30, 0, r * 30 + 15])
         # what is left over: thin platforms and blocks that are off the grid
+        # a thin slab on top of a full block: it is 14 units high
+        for r in range(len(full) - 1):
+            on = full[r] & ~full[r + 1] & (tiles[r + 1, :2].mean(0) > 0.6)
+            for l, e in runs(on):
+                rows.append([SOLID, l * 30, r * 30 + 30, e * 30, r * 30 + 44, 0, r * 30 + 37])
         cover = np.zeros_like(solid)
         cover[:big.shape[0], :big.shape[1]] = np.kron(full, np.ones((n, n))).astype(np.uint8)
         cover = cv2.dilate(cover, np.ones((3, 3), np.uint8))
@@ -74,6 +93,9 @@ class Map:
             for j, ((l, d, ww, hh, area), (cx, cy)) in enumerate(zip(stat[1:], mid[1:]), 1):
                 if area < least * (2 if sure else 1) or (sure and kind == HAZARD and min(ww, hh) < 2):
                     continue
+                if kind == HAZARD and d and d + hh < HIGH and min(
+                        (lab[d - 1, l:l + ww] == 1).mean(), (lab[d + hh, l:l + ww] == 1).mean()) > 0.6:
+                    continue                            # inside a block
                 here = votes[d:d + hh, l:l + ww][which[d:d + hh, l:l + ww] == j]
                 action = KINDS[first + int(here.sum(0)[first:last + 1].argmax())][1]
                 if kind == HAZARD and ww * CELL <= 25 and hh * CELL <= 30:      # one spike
@@ -89,14 +111,16 @@ class Map:
         # a floor that was off the screen, or might have spikes, counts as deadly
         p = np.exp(self.sum[:2] / np.maximum(self.seen[:2], 1)[..., None])
         risky = (self.seen[:2].sum(0) == 0) | (p[..., 2].max(0) > (0.45 if sure else 0.25))
-        risky &= np.arange(len(risky)) * CELL > 300
+        risky &= np.arange(len(risky)) * CELL + self.begin > 300
         for u, e in runs(risky):
             rows.append([HAZARD, u * CELL + 3, 0, max(e * CELL - 3, u * CELL + 4), 6, 0, 3])
         # the planner only looks at boxes that begin near the player, so cut up wide ones
         rows = [[q[0], l, q[2], min(l + 60, q[3]), *q[4:]] if q[3] - q[1] > 60 else q
                 for q in rows for l in (np.arange(q[1], q[3], 60) if q[3] - q[1] > 60 else [q[1]])]
         rows.sort(key=lambda q: q[1])
-        return np.array(rows, np.float64).reshape(-1, 7)
+        out = np.array(rows, np.float64).reshape(-1, 7)
+        out[:, [1, 3]] += self.begin
+        return out
 
 
 def runs(line):

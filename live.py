@@ -1,0 +1,500 @@
+"""The second AI plays the real game. It never opens a level file: it only looks at the screen.
+
+    python live.py --eyes trial_long.npz [--attempts N] [--seconds S] [--keep NAME]
+
+Start a level first, with the game in a 1280x720 window. F8 stops it, and so does
+switching to another window. Four programs work side by side:
+
+    main     grabs the screen about 120 times a second and presses the button
+    seer     follows the camera, labels pictures and builds the map of the level
+    planner  follows the player's movement and plans the next second again and again
+    dreamer  after every attempt, plans one careful route through all it knows so far
+"""
+import argparse
+import ctypes
+import os
+import multiprocessing as mp
+import sys
+import time
+import queue
+from multiprocessing import shared_memory
+from pathlib import Path
+
+os.environ.setdefault("OPENBLAS_NUM_THREADS", "2")      # enough, and it keeps the processor cool
+
+import cv2
+import numpy as np
+
+from learn import Experience
+from look import decide_seen
+from memory import CELL, HIGH, Map
+from sim import (CUBE, FLIP, FLOOR, FRAME, GROUND, HELD, HZ, K, MODE, SHIP, SPEED, SPREAD, VY, Y, index,
+                 plan, start_state, steer, step, trace)
+
+LENGTH = 40000                  # units of level that fit in the map
+WIDE = LENGTH // CELL + 200
+FRAMES = int(LENGTH / SPEED * HZ / FRAME) + 400
+PX = 2.25
+LATE = 7                        # frames between a decision and its first new button
+LAG = 3                         # steps the game needs to react to the button
+SIGHT = 318                     # units ahead that a picture shows clearly
+START = -0.5                    # units travelled when a new attempt first shows on the screen
+
+# numbers shared by the three programs
+QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALIVE, READY, DEATH, FIX, READY2, D_END, D_NEW = range(18)
+
+
+class Shared:
+    SHAPES = [("n", (32,), np.float64), ("pic", (2, 360, 640, 3), np.uint8), ("press", (FRAMES,), np.int8),
+              ("want", (FRAMES, 5), np.float32), ("dream", (FRAMES,), np.int8), ("dwant", (FRAMES, 5), np.float32), ("sum", (HIGH, WIDE, 14), np.float32), ("seen", (HIGH, WIDE), np.float32)]
+
+    def __init__(self, name=None):
+        size = sum(int(np.prod(s)) * np.dtype(t).itemsize + 64 for _, s, t in self.SHAPES)
+        self.mem = shared_memory.SharedMemory(name=name, create=name is None, size=size)
+        at = 0
+        for key, shape, kind in self.SHAPES:
+            setattr(self, key, np.ndarray(shape, kind, self.mem.buf, at))
+            at += int(np.prod(shape)) * np.dtype(kind).itemsize
+            at += -at % 64
+        self.name = self.mem.name
+
+    def map(self):
+        return Map(0, (self.sum, self.seen))
+
+
+# ---------------------------------------------------------------- seer
+def seer(name, eyes):
+    """Follows the camera's height and builds the map."""
+    from camera import Camera
+    from see import Net
+    cv2.setNumThreads(1)
+    sh, net = Shared(name), Net.load(eyes)
+    n, level = sh.n, sh.map()
+    attempt, last, turn = -1, 0, 0
+    net.run(np.zeros((9, len(net.w[0])), np.float32))
+    n[READY] = 1
+    while not n[QUIT]:
+        if n[SEQ] == last or not n[ALIVE]:
+            time.sleep(0.001)
+            if n[ATTEMPT] == attempt:
+                continue
+        if n[ATTEMPT] != attempt:
+            attempt, cam, added = n[ATTEMPT], Camera(), -99
+        if n[SEQ] == last:
+            continue
+        seq = last = n[SEQ]
+        t, row, pic = n[TIME], n[ROW], sh.pic[int(seq) % 2].copy()
+        if n[SEQ] > seq + 1 or n[ATTEMPT] != attempt:       # it was overwritten while copying
+            continue
+        x = (t - n[ZERO]) * SPEED
+        if x < 0:
+            continue
+        floor = cam.see(pic, x)
+        n[S_TIME], n[S_FLOOR], n[S_ROW], n[S_SEQ] = t, floor, row, seq
+        # physics knows the height better than the picture while the player stands somewhere
+        if n[FIX]:
+            cam.nudge(max(min(n[FIX], 4.0), -4.0))
+            n[FIX] = 0
+        if x - added >= 22:
+            level.add(net, pic, x, floor, turn)
+            turn += 1
+            added = x
+            n[S_SIGHT] = x + SIGHT
+
+
+# ---------------------------------------------------------------- planner
+class Body:
+    """What the player is doing: the physics of the simulator, corrected by what is seen."""
+
+    def __init__(self):
+        self.s, self.k = start_state(), 0
+        self.seen, self.odd, self.path = [], 0, []
+
+    @property
+    def x(self):
+        return self.k * SPEED / HZ
+
+    def forward(self, k, press, boxes, lo, hi, s=None):
+        s, i, x = self.s if s is None else s, self.k, 0.0
+        for i in range(self.k, k):
+            x = (i + 1) * SPEED / HZ
+            keep = s.copy()
+            if step(s, x, int(press[max(i - SPREAD, 0) // FRAME]), boxes, lo, hi) <= 0:
+                s[:] = keep             # the map says this is deadly, but it is still alive
+                s[Y] += s[VY] * K
+        return s
+
+    def watch(self, k, y, press, boxes, lo, hi, exp):
+        """Moves on to step k, where the player was seen at height y."""
+        self.forward(k, press, boxes, lo, hi)
+        self.k = k
+        s = self.s
+        self.path.append((self.x, y))
+        self.seen = (self.seen + [(k, y)])[-6:]
+        miss = y - s[Y]
+        if s[MODE] == SHIP:
+            s[Y] += 0.5 * miss
+            s[VY] += 0.12 * miss
+            return miss
+        if abs(miss) < 7:
+            self.odd = 0
+            if not s[GROUND]:
+                s[Y] += 0.3 * miss
+            return miss
+        self.odd += 1
+        if self.odd >= 3 and len(self.seen) >= 4:       # something it did not know about happened
+            ks, ys = np.array(self.seen[-4:]).T
+            slope = np.polyfit(ks - ks[-1], ys, 1)[0]
+            up = -1 if s[FLIP] else 1
+            pressed = any(press[max(q - SPREAD, 0) // FRAME] for q in range(k - 40, k))
+            speed = slope / K
+            if speed * up > 9 and not pressed and s[VY] * up < 5:
+                exp.bounce(ks[0] * SPEED / HZ, ys[0], min(speed * up + 3, 16.0), s[FLIP])
+            s[Y], s[VY] = y, speed
+            s[GROUND] = 1 if np.ptp(ys) < 2.5 else 0
+            if s[GROUND]:
+                s[VY] = 0
+            self.odd = 0
+        return miss
+
+
+def dreamer(name, jobs):
+    """Plans the known part of the level from start to end, more carefully than there is time for while playing."""
+    sh = Shared(name)
+    n = sh.n
+    while not n[QUIT]:
+        try:
+            job = jobs.get(timeout=0.2)
+            while not jobs.empty():             # only the newest map matters
+                job = jobs.get()
+        except queue.Empty:
+            continue
+        boxes, sure, end = job
+        presses, x, ok = plan(boxes, end, keep=600)
+        if not ok:                              # maybe something it saw is not really there
+            other, x2, _ = plan(sure, end, keep=600)
+            if x2 > x:
+                boxes, presses, x = sure, other, x2
+        way = trace(boxes, x + 60, presses)
+        if len(way) < 60:
+            continue
+        rows = np.minimum(np.arange(1, len(presses) + 1) * FRAME + SPREAD - 1, len(way) - 1)
+        n[D_NEW] += 1                           # odd: being written
+        sh.dream[:] = 0
+        sh.dream[:len(presses)] = presses
+        sh.dwant[:] = 0
+        sh.dwant[:len(presses)] = np.column_stack([way[rows][:, [1, 3, 4, 6]], np.ones(len(rows))])
+        n[D_END] = min(x, way[-1, 0])
+        n[D_NEW] += 1
+
+
+def planner(name, seed, log, memory, jobs):
+    sh = Shared(name)
+    n, level = sh.n, sh.map()
+    exp = Experience(np.zeros((0, 7)), np.zeros((0, 7)))
+    tries, far, stuck, redo, best, out = -1, 0.0, 0, 0.0, sh.press.copy(), open(log, "w")
+    flown = sh.want.copy()              # the path that belongs to the best buttons
+    decide_seen(np.array([[0, 90.0, 0, 120, 30, 0, 15]]), np.array([[0, 90.0, 0, 120, 30, 0, 15]]), 0.0, start_state(), 320, 50)
+    paths = []
+    if memory and Path(memory).exists():                # go on where the last session stopped
+        old = np.load(memory)
+        wide = old["sum"].shape[1]
+        level.sum[:, :wide], level.seen[:, :wide] = old["sum"], old["seen"]
+        exp.deaths, exp.pads, exp.safe = [tuple(d) for d in old["deaths"]], old["pads"].tolist(), old["safe"]
+        far, best = float(old["far"]), old["press"].copy()
+        flown = old["want"].copy() if "want" in old else flown
+        sh.press[:], sh.want[:] = best, flown
+    n[READY2] = 1
+    body, ways, route, used = None, None, 0.0, 0
+    if far:
+        known = level.part(0, far + 330)
+        jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
+    while not n[QUIT]:
+        if n[ATTEMPT] != tries or not n[ALIVE]:
+            if body is not None and body.path:          # the attempt is over: learn from it
+                x, path = n[DEATH], np.array(body.path)
+                path = path[path[:, 0] <= x]
+                paths.append(path)
+                if len(path) > 8:
+                    exp.add(path, True)         # only real sightings: a line between them could cut a corner
+                    if x > far + 20:
+                        far, stuck, redo, best, flown = x, 0, 0.0, sh.press.copy(), sh.want.copy()
+                    else:
+                        stuck += 1
+                        redo = max(redo, far - x + 300) if x < start else redo
+                    print(f"died at {x:.0f}, height {path[-1, 1]:.0f}; furthest {far:.0f}, tries there {stuck}; "
+                          f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}; "
+                          f"typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms", file=out, flush=True)
+                sh.press[:], sh.want[:] = best, flown
+                body, used, ways = None, -1, None
+                known = level.part(0, far + 330)
+                jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
+            # repeating what worked is the most reliable; when that stays stuck, try a whole new route
+            if stuck % 6 == 5 and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries:
+                used, route = n[D_NEW], n[D_END]        # a new careful route is ready
+                sh.press[:], ways = sh.dream, sh.dwant.copy()
+            if n[ATTEMPT] == tries or not n[ALIVE]:
+                time.sleep(0.002)
+                continue
+            tries, body, last = n[ATTEMPT], Body(), 0
+            misses, ms, plans, late = [], [], 0, 0
+            start = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo))
+            lost, left = 0, None
+            if ways is not None:                        # follow the careful route, then plan while playing
+                sh.want[:] = ways
+                start = max(0.0, min(route, far + 60) - 300 * (1 + stuck // 2 % 4))
+            rng = np.random.default_rng([seed, int(tries)])
+            forget = {}
+        if n[S_SEQ] == last:
+            time.sleep(0.0005)
+            continue
+        last, t, floor, row = n[S_SEQ], n[S_TIME], n[S_FLOOR], n[S_ROW]
+        begun = time.perf_counter()
+        k = int((t - n[ZERO]) * HZ)
+        if k <= body.k or np.isnan(row):
+            continue
+        x = k * SPEED / HZ
+        window = level.part(max(x - 120, 0), x + 460)
+        sight = n[S_SIGHT]
+        both = []
+        for sure in (False, True):
+            b = exp.fix(window.boxes(sure))
+            if stuck:                       # maybe something near the stuck place is not really there
+                share = (0.1, 0.25, 0.5)[stuck % 3]
+                near = (b[:, 0] <= 1) & (b[:, 3] > far - 150) & (b[:, 1] < far + 350)
+                for i in np.nonzero(near)[0]:
+                    key = (int(b[i, 0]), round(b[i, 1] / 20), round(b[i, 2] / 20))
+                    near[i] = forget.setdefault(key, rng.random() < share)
+                b = b[~near]
+            both.append(b)
+        boxes = both[0]
+        lo, hi = index(boxes, x + 460, x)
+        y = (floor - row) / PX
+        s = body.s
+        if s[MODE] != CUBE and s[FLOOR] == 0 and body.k == 0:
+            s[MODE] = CUBE
+        miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
+        misses.append(abs(miss))
+        if s[MODE] != SHIP and s[GROUND] and 1 < abs(miss) < 14:
+            n[FIX] = -0.3 * miss * PX
+        w = sh.want[min(max((k - SPREAD) // FRAME, 0), FRAMES - 1)]
+        if x < start and (w[4] or s[MODE] != SHIP):     # repeat what worked; a ship needs a path to follow
+            lost = lost + 1 if w[4] and abs(w[0] - y) > (30 if w[2] == SHIP else 14) else 0
+            if lost >= 4:                               # off that path: improvise from here
+                start, left = 0.0, (round(x), round(y), round(float(w[0])))
+            continue
+        first = k // FRAME + LATE
+        ahead = body.forward(first * FRAME, sh.press, boxes, lo, hi, s.copy())
+        x1 = first * FRAME * SPEED / HZ
+        old = (int(sh.press[first - 1]), int(sh.press[first - 2]))
+        view = sight - x1
+        if view < 60:
+            late += 1
+            continue
+        presses = decide_seen(both[0], both[1], x1, ahead, view, 160, old)
+        if not len(presses):
+            presses = np.array([int(tries) // 2 % 2] * 8, np.int8)
+        if (time.perf_counter() - n[ZERO]) * HZ > (first - 1) * FRAME:      # too slow this time
+            late += 1
+            continue
+        # the path that belongs to these buttons, for steering the ship
+        q, wants = ahead.copy(), np.zeros((len(presses), 5), np.float32)
+        for i, p in enumerate(presses):
+            b = presses[i - 1] if i else old[0]
+            for j in range(FRAME):
+                keep = q.copy()
+                if step(q, x1 + (i * FRAME + j + 1) * SPEED / HZ, int(p if j >= SPREAD else b), boxes, lo, hi) <= 0:
+                    q[:] = keep
+            wants[i] = q[Y], q[VY], q[MODE], q[FLIP], 1
+        sh.want[first:first + len(presses)] = wants
+        sh.press[first:first + len(presses)] = presses
+        sh.press[first + len(presses):first + len(presses) + 60] = 0
+        plans += 1
+        ms.append((time.perf_counter() - begun) * 1000)
+    whole = level.part(0, far + 500)
+    if memory:
+        np.savez_compressed(memory, sum=whole.sum, seen=whole.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
+                            pads=np.array(exp.pads).reshape(-1, 7), safe=exp.safe, far=far, press=best, want=flown)
+    np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=whole.boxes(),
+             sure=whole.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), allow_pickle=True)
+
+
+# ---------------------------------------------------------------- main
+class Scroll:
+    """Notices the moment the level stops scrolling, which is how a crash looks.
+
+    It checks if the edges in the picture stayed where they were or moved on as they should.
+    The middle is left out, because a crash throws pieces around there, and so is everything
+    that never moves, like another program's overlay.
+    """
+
+    def __init__(self):
+        self.old = []                       # time and edges of the last pictures
+        self.sure = 0
+
+    def edges(self, frame):
+        grey = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        e = np.abs(cv2.Sobel(grey, cv2.CV_32F, 1, 0))
+        e[e < 40] = 0
+        return np.minimum(e, 200)
+
+    def still(self, a, b, gap, fixed):
+        """True if b shows the same place as a, a time gap later."""
+        shift = max(int(round(gap * SPEED * PX / 4)), 1)
+        wide = a.shape[1] - shift
+        use = np.r_[0:60, 175:wide]
+        now, stay, move = b[:, use] * fixed[:, use], a[:, use], a[:, use + shift]
+        size = (now * now).sum()
+        if size < 3e5:                      # hardly anything to see
+            return False
+        stay = (now * stay).sum() / np.sqrt(size * (stay * stay).sum() + 1)
+        move = (now * move).sum() / np.sqrt(size * (move * move).sum() + 1)
+        return stay > 0.5 and stay > move + 0.1
+
+    def see(self, t, frame):
+        """Takes a quarter-size picture. Returns when the level stopped, or None while it moves."""
+        new = self.edges(frame)
+        self.old = [v for v in self.old if t - v[0] < 0.6] + [(t, new)]
+        back = [v for v in self.old if t - v[0] >= 0.05]
+        if not back:
+            return None
+        early = [v[1] for v in back if t - v[0] > 0.15]
+        fixed = np.ones_like(new) if len(early) < 12 else (np.minimum.reduce(early[::len(early) // 3]) == 0).astype(np.float32)
+        when = None
+        for u, e in reversed(back):
+            if not self.still(e, new, t - u, fixed):
+                break
+            when = u
+        # a repeating pattern can line up with itself once, so several checks must agree
+        self.sure = self.sure + 1 if when is not None and t - when >= 0.075 else 0
+        return when if self.sure >= 3 else None
+
+
+def main():
+    from play import Eyes, H, Keys, Stop, TITLE, W, check
+    import win32gui
+    a = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    a.add_argument("--eyes", default="eyes.npz")
+    a.add_argument("--attempts", type=int, default=20)
+    a.add_argument("--seconds", type=float, default=60)
+    a.add_argument("--log", default="live_log.txt")
+    a.add_argument("--keep", default="", help="file that keeps what it learned about this level between sessions")
+    a = a.parse_args()
+    ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    ctypes.windll.winmm.timeBeginPeriod(1)
+    sys.setswitchinterval(0.0005)
+    cv2.setNumThreads(1)
+    win = win32gui.FindWindow(None, TITLE)
+    if not win or win32gui.GetClientRect(win)[2:] != (W, H):
+        sys.exit("the game must be open in a 1280x720 window")
+
+    sh = Shared()
+    n, jobs = sh.n, mp.Queue()
+    helpers = [mp.Process(target=seer, args=(sh.name, a.eyes), daemon=True),
+               mp.Process(target=planner, args=(sh.name, int(time.time()) % 9999, a.log, a.keep, jobs), daemon=True),
+               mp.Process(target=dreamer, args=(sh.name, jobs), daemon=True)]
+    for p in helpers:
+        p.start()
+    eyes, keys = Eyes(*win32gui.ClientToScreen(win, (0, 0))), Keys()
+    eyes.start()
+    done, begin, tries = [], time.perf_counter(), 0
+    trail, ends = [], []
+    try:
+        while n[READY] + n[READY2] < 2:
+            check()
+            time.sleep(0.05)
+        begin = time.perf_counter()
+        still, last, before, moving, start = 0, 0.0, None, 0.0, None
+        height = speed = down = 0.0
+        quiet, met = time.perf_counter(), 0
+        dead = True                             # first wait for a fresh start
+        froze, trail, scroll, ends = None, [], Scroll(), []
+        while time.perf_counter() - begin < a.seconds and tries <= a.attempts:
+            check()
+            t, row, _ = eyes.now
+            if t == last or eyes.frame is None:
+                if not dead:                    # the button has to change exactly on time
+                    i = int(((time.perf_counter() - n[ZERO]) * HZ - SPREAD + LAG) / FRAME)
+                    if 0 <= i < FRAMES and sh.want[i, 2] != SHIP:
+                        keys.set(bool(sh.press[i]))
+                time.sleep(0.0003)
+                continue
+            frame = eyes.frame
+            small = frame[::12, ::12, :3].astype(np.int16)
+            moved = 1.0 if before is None else (abs(small - before).max(2) > 8).mean()
+            before = small
+            stopped = None if dead else scroll.see(t, frame[::4, ::4, :3].copy())
+            if moved < 0.02:
+                froze = froze or t
+            if dead:
+                if row is not None and not froze:
+                    met += 1            # an attempt that was already going on: let it end first
+                if moved >= 0.02:
+                    if froze and t - froze > 0.25 and met > 20:
+                        start = t               # it moves again: maybe a new attempt
+                    froze = None
+                if start and t - start > 0.3:
+                    start = None
+                if start and row is not None and abs(row - 483) < 5:
+                    tries += 1
+                    if tries > a.attempts:
+                        break
+                    n[ZERO], n[ALIVE], n[ATTEMPT] = start - START / SPEED, 1, tries
+                    dead, start, seen_at, start_at, froze = False, None, t, t, None
+                    scroll = Scroll()
+                    quiet = t
+                elif t - quiet > 8:
+                    print("no new attempt for 8 seconds: the level is finished, or something is in the way")
+                    break
+            if not dead:
+                x = (t - n[ZERO]) * SPEED
+                trail.append((tries, x, np.nan if row is None else row, n[S_FLOOR], keys.down, bool(stopped), sh.press[max(int(x / SPEED * HZ - SPREAD) // FRAME, 0)]))
+                if moved >= 0.02:
+                    froze = None
+                if row is not None:
+                    seen_at = t
+                    good = x
+                n[TIME], n[ROW] = t, np.nan if row is None else row
+                cv2.resize(frame[..., :3], (640, 360), dst=sh.pic[(int(n[SEQ]) + 1) % 2], interpolation=cv2.INTER_AREA)
+                n[SEQ] += 1
+                if (stopped and t - start_at > 0.4) or t - seen_at > 0.45:
+                    if stopped:
+                        good = min(good, (stopped - n[ZERO]) * SPEED)
+                    ends.append((round(good), round(x), bool(stopped)))
+                    keys.set(False)
+                    dead, quiet = True, t
+                    n[DEATH], n[ALIVE] = good, 0
+                    done.append(good)
+                    print(f"attempt {tries}: reached {good:.0f}", flush=True)
+                else:
+                    i = min(max(int(((time.perf_counter() - n[ZERO]) * HZ - SPREAD + LAG) / FRAME), 0), FRAMES - 1)
+                    w = sh.want[i]
+                    if w[4] and w[2] == SHIP and row is not None:       # the ship is steered all the time
+                        y = (n[S_FLOOR] - row) / PX
+                        speed = 0.7 * speed + 0.3 * (y - height) / max((t - last) * HZ * K, 1e-3)
+                        height = y
+                        keys.set(bool(steer(y, speed, w[0], w[1], w[3])))
+                    else:
+                        if row is not None:
+                            height = (n[S_FLOOR] - row) / PX
+                        speed = float(w[1])
+                        keys.set(bool(sh.press[i]))
+            last = t
+    except Stop as e:
+        print("stopped:", e)
+    finally:
+        keys.set(False)
+        eyes.on = False
+        n[ALIVE], n[QUIT] = 0, 1
+        for p in helpers:
+            p.join(20)
+        cv2.imwrite(a.log.replace(".txt", ".png"), eyes.frame[..., :3]) if eyes.frame is not None else None
+    np.save(a.log.replace(".txt", "_trail.npy"), np.array(trail, float))
+    Path(a.log.replace(".txt", "_ends.txt")).write_text("\n".join(map(str, ends)))
+    print(f"{len(done)} attempts, furthest {max(done, default=0):.0f}, {eyes.count / (time.perf_counter() - begin):.0f} pictures a second")
+    del n
+    sh.mem.unlink()
+
+
+if __name__ == "__main__":
+    main()

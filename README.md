@@ -37,12 +37,33 @@ py -3.12 -m venv .venv
 | Cycles | **beaten** |
 | xStep | **beaten** |
 
+### Player-made levels
+
+`online.py` copies levels you have opened in the game out of its save file, so the first AI can plan them too.
+
+| Level | Best |
+| --- | --- |
+| Level Easy, Stereo Madness v2, Polargeist v2 | **beaten**, first attempt |
+| Dreamland | **beaten**, second attempt |
+| Back on Track v2, Easy | **beaten** |
+| High Hill | 65% |
+| Square Adventure | 60% |
+| Stereo Madness X | 46% |
+
 ## The second AI (in progress)
 
 This one only uses the screen, so it does not need a level's file:
 
 1. **Seeing** (`see.py`, `teach.py`): a small network marks blocks, spikes, portals, pads and orbs in a picture. It learns from pictures recorded while the first AI plays.
-2. **Remembering** (`memory.py`): joins many pictures into a map of the level.
-3. **Deciding** (`look.py`): plans the next second of play again and again.
+2. **Following the camera** (`camera.py`): works out how high the camera is from the scenery and the floor's line.
+3. **Remembering** (`memory.py`): joins many pictures into a map of the level.
+4. **Deciding** (`look.py`): plans the next second of play again and again.
+5. **Learning** (`learn.py`): every attempt corrects the map. Where it crashed there must be something deadly, and where it passed there can't be. Between attempts it plans one careful route through everything it knows.
+6. **Playing** (`live.py`): does all of this in the real game, in four small programs side by side. It uses the processor only, not the graphics card.
 
-It has only been tested in the simulator so far. There it still crashes 6 to 10 times in each of two levels it was not trained on.
+```
+.venv\Scripts\python teach.py --out eyes.npz                 # train its eyes on your recordings
+.venv\Scripts\python live.py --eyes eyes.npz --seconds 300   # start a level in the game first
+```
+
+In the simulator it beats player-made levels it was never trained on. In the real game its best so far is 76% of "Easy", a player-made level it had never seen.

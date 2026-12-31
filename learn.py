@@ -1,0 +1,186 @@
+"""The second AI learns from its own attempts, like a person does.
+
+    python learn.py LEVEL MAP.npz       # test it in the simulator
+
+It keeps the buttons that worked, and after a crash it goes back a little and plans the last
+part again. Every attempt also corrects its map: where it crashed there must be something
+deadly, and where it passed safely there can't be.
+"""
+import sys
+import time
+
+import numpy as np
+
+from levels import HAZARD, PAD, SOLID, Level
+from look import AHEAD, EVERY, decide_seen
+from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, start_state, step
+
+BACK = 200.0                    # units before a crash where planning starts again
+
+
+def near(boxes, x, y, reach=27):
+    """The spikes close to a place."""
+    return ((boxes[:, 0] == HAZARD) & (boxes[:, 1] < x + reach) & (boxes[:, 3] > x - reach)
+            & (boxes[:, 2] < y + reach) & (boxes[:, 4] > y - reach))
+
+
+class Experience:
+    def __init__(self, boxes, sure):
+        self.boxes, self.sure = boxes, sure
+        self.rng = np.random.default_rng(0)
+        self.deaths = []                    # x, y of every crash
+        self.safe = np.zeros((0, 2))        # x, y passed alive
+        self.pads = []                      # jump pads it noticed because it was thrown up
+
+    def doubt(self, boxes, x, share):
+        """Leaves out some of the things around x at random: they might not really be there."""
+        near = (boxes[:, 0] <= HAZARD) & (boxes[:, 3] > x - 150) & (boxes[:, 1] < x + 350)
+        return boxes[~(near & (self.rng.random(len(boxes)) < share))]
+
+    def fix(self, boxes):
+        """The map with everything the attempts have proved wrong taken out, and crashes added."""
+        out = boxes
+        if len(self.safe):
+            sx, sy = self.safe.T
+            keep = np.ones(len(out), bool)
+            for i, b in enumerate(out):
+                if b[0] > SOLID and b[0] != HAZARD:
+                    continue
+                a, z = np.searchsorted(sx, (b[1] - 15, b[3] + 15))
+                if a == z:
+                    continue
+                x, y = sx[a:z], sy[a:z]
+                r = 9.0 if b[0] == HAZARD else 4.0     # touching a spike kills; a block only from inside
+                inside = (x + r > b[1]) & (x - r < b[3]) & (y + r > b[2]) & (y - r < b[4])
+                keep[i] = not inside.any()
+            out = out[keep]
+        if self.pads:
+            out = np.vstack([out, self.pads])
+            out = out[np.argsort(out[:, 1], kind="stable")]
+        new, plain = [], out
+        for x, y in self.deaths:
+            if self.puzzling(out, x, y):
+                mark = [HAZARD, x + 8, y - 6, x + 14, y + 6, 0, y]
+                if not self.passed(mark):
+                    new.append(mark)
+            elif not near(out, x, y).any():     # it clipped a block: that way is too low, or too high
+                b = out[(out[:, 0] == SOLID) & (out[:, 1] < x + 27) & (out[:, 3] > x)]
+                b = b[(b[:, 2] < y + 22) & (b[:, 4] > y - 22)]
+                if len(b):
+                    side = -1 if (b[:, 2] + b[:, 4]).mean() < 2 * y else 1
+                    mark = [HAZARD, x + 12, y + side * 11 - 4, x + 18, y + side * 11 + 4, 0, y]
+                    if not self.passed(mark):
+                        new.append(mark)
+            else:                               # it cut too close to something: keep further away from that
+                close = near(out, x, y)
+                small = close & (out[:, 3] - out[:, 1] < 26)
+                out = out.copy() if close.any() else out
+                out[small, 1] -= 3
+                out[small, 3] += 3
+                out[close, 4] += 3
+                out[close, 2] -= 3
+        if out is not plain:                    # but never so far that a way that worked is closed
+            for i in np.nonzero((out != plain).any(1))[0]:
+                if self.passed(out[i]):
+                    out[i] = plain[i]
+        if new:                                 # crashes are certain, so they are added last
+            out = np.vstack([out, new])
+            out = out[np.argsort(out[:, 1], kind="stable")]
+        return out
+
+    def passed(self, b, r=14.0):
+        """True if an attempt went through this box alive."""
+        if not len(self.safe):
+            return False
+        a, z = np.searchsorted(self.safe[:, 0], (b[1] - r, b[3] + r))
+        y = self.safe[a:z, 1]
+        return bool(((y + r > b[2]) & (y - r < b[4])).any())
+
+    def puzzling(self, boxes, x, y):
+        """True for a crash that nothing on the map explains, at a place never passed alive."""
+        b = boxes[(boxes[:, 0] <= HAZARD) & (boxes[:, 1] < x + 27) & (boxes[:, 3] > x - 27)]
+        if near(boxes, x, y).any():
+            return False
+        wall = b[b[:, 0] == SOLID]
+        if ((wall[:, 2] < y + 14) & (wall[:, 4] > y - 14)).any():
+            return False
+        if len(self.safe):
+            a, z = np.searchsorted(self.safe[:, 0], (x, x + 20))
+            if (abs(self.safe[a:z, 1] - y) < 12).any():
+                return False
+        return True
+
+    def bounce(self, x, y, speed, flipped):
+        """Thrown up without pressing: there must be a jump pad here."""
+        kind = min(((16.0, 0), (10.4, 1)), key=lambda q: abs(q[0] - speed))[1]
+        if any(abs(p[1] + 12.5 - x) < 40 and abs(p[6] - y) < 30 for p in self.pads):
+            return
+        edge = y + 13 if flipped else y - 13
+        self.pads.append([PAD, x, edge - 2, x + 25, edge + 2, kind, edge])
+
+    def add(self, path, crashed):
+        """path: x, y of every step of an attempt."""
+        path = np.asarray(path)
+        good = path[path[:, 0] < path[-1, 0] - 30] if crashed else path
+        self.safe = np.vstack([self.safe, good])
+        self.safe = self.safe[np.argsort(self.safe[:, 0], kind="stable")]
+        if crashed:
+            self.deaths.append((path[-1, 0], path[-1, 1]))
+
+
+def train(true, end, exp, attempts=100, seconds=50, say=print, keep=200):
+    """Plays attempts in the simulator until the level is beaten. Returns the attempts needed."""
+    lo, hi = index(true, end)
+    begin, best, done = time.time(), [], []
+    stuck, far = 0, 0.0
+    for n in range(1, attempts + 1):
+        boxes, sure = exp.fix(exp.boxes), exp.fix(exp.sure)
+        if stuck:
+            share = (0.1, 0.25, 0.5)[stuck % 3]
+            boxes = exp.doubt(boxes, far, share)
+            sure = exp.doubt(sure, far, share)
+        s, x, path, played, alive = start_state(), 0.0, [], [], True
+        start = max(0.0, far - BACK * (1 + stuck // 3 % 5))      # keep what worked, go back further when stuck
+        while alive and x < end - 340:
+            i = len(played)
+            if x < start and i < len(best):
+                presses = best[i:i + EVERY]
+            else:
+                presses = decide_seen(boxes, sure, x, s, AHEAD, keep)[:EVERY]
+                if not len(presses):                    # it sees no way out: try anyway
+                    presses = [n // 2 % 2] * EVERY
+            for b in presses:
+                played.append(int(b))
+                for _ in range(FRAME):
+                    x += SPEED / HZ
+                    before, speed, flip = s[Y], s[VY], s[FLIP]
+                    if step(s, x, int(b), true, lo, hi) <= 0:
+                        alive = False
+                        path.append((x, before))
+                        break
+                    path.append((x, s[Y]))
+                    up = -1 if flip else 1
+                    if not b and s[MODE] != SHIP and flip == s[FLIP] and up * (s[VY] - speed) > 5 and up * s[VY] > 8:
+                        exp.bounce(x, s[Y], up * s[VY], flip)
+                if not alive:
+                    break
+            if time.time() - begin > seconds:
+                return None, done
+        exp.add(path, not alive)
+        done.append(round(x))
+        if alive:
+            return n, done
+        if x > far + 20:
+            far, best, stuck = x, played, 0
+        else:
+            stuck += 1
+    return None, done
+
+
+if __name__ == "__main__":
+    lv, d = Level(int(sys.argv[1])), np.load(sys.argv[2])
+    t = time.time()
+    n, done = train(lv.boxes, lv.end, Experience(d["boxes"], d["sure"]), seconds=float(sys.argv[3]) if len(sys.argv) > 3 else 50)
+    print(f"level {lv.number}:", f"beaten on attempt {n}" if n else f"not beaten in {len(done)} attempts, "
+          f"best {100 * max(done, default=0) / lv.end:.0f}%", f"({time.time() - t:.0f}s)")
+    print("  reached %:", [round(100 * x / lv.end) for x in done])

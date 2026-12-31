@@ -15,17 +15,17 @@ KEEP = 300          # routes compared at once: more is safer but slower
 EVERY = 8           # frames played before deciding again (8 frames = 133 ms)
 
 
-def decide(boxes, x, state, ahead=AHEAD, keep=KEEP):
+def decide(boxes, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
     """Buttons for the coming frames, from the boxes seen so far (sorted by left side)."""
     seen = boxes[:np.searchsorted(boxes[:, 1], x + ahead)]
-    return plan(seen, x + ahead, start=state.copy(), x=x, keep=keep)[0]
+    return plan(seen, x + ahead, start=state.copy(), x=x, keep=keep, old=old)[0]
 
 
-def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP):
+def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
     """Like decide, but if everything ahead looks blocked, ignores what might be a mistake."""
-    presses = decide(boxes, x, state, ahead, keep)
+    presses = decide(boxes, x, state, ahead, keep, old)
     if len(presses) * FRAME * SPEED / HZ < ahead - 10:
-        other = decide(sure, x, state, ahead, keep)
+        other = decide(sure, x, state, ahead, keep, old)
         if len(other) > len(presses):
             return other
     return presses

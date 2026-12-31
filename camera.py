@@ -8,6 +8,7 @@ import numpy as np
 
 REST = 514.7                    # the floor's row (720p) at the start of every level
 TILE = 67.5                     # rows per 30 units
+STEP = 24                       # units between compared pictures
 A, B = 130, 620                 # columns compared, in the half-size picture
 
 
@@ -19,9 +20,34 @@ def outline(half):
     return e
 
 
-class Camera:
+class Grid:
+    """Finds where the level's 30-unit grid lies from the upright edges of its blocks."""
+
     def __init__(self):
-        self.floor = REST
+        self.votes = np.zeros(60)
+
+    def see(self, half, x):
+        grey = cv2.cvtColor(half[20:255, 240:560, :3], cv2.COLOR_BGR2GRAY)
+        edge = np.minimum(np.abs(cv2.Sobel(grey, cv2.CV_32F, 1, 0)), 300)
+        edge[edge < 100] = 0
+        at = x + (2 * np.arange(240, 560) + 1 - 469.5) / 2.25
+        np.add.at(self.votes, ((at % 30) * 2).astype(int) % 60, edge.sum(0))
+
+    def off(self, most=15):
+        """How far x must move, at most, so that the blocks lie on the grid."""
+        v = self.votes
+        smooth = sum(w * np.roll(v, k) for k, w in ((-2, 1), (-1, 2), (0, 3), (1, 2), (2, 1)))
+        moves = -(np.arange(60) / 2 + 0.25)
+        moves[moves < -15] += 30
+        smooth[np.abs(moves) > most] = -1
+        return moves[smooth.argmax()]
+
+
+class Camera:
+    """Compares with a picture some way back: tiny errors between neighbouring pictures would add up."""
+
+    def __init__(self):
+        self.floor = self.base = REST       # base: the floor's row in the older picture
         self.old = None
         self.ground = 0             # pictures in a row that showed the ground
         self.wrong = []             # how far off recent lines were
@@ -29,6 +55,7 @@ class Camera:
     def see(self, half, x):
         """Takes the next half-size picture and the player's position; returns the floor's row."""
         new = outline(half)
+        self.floor = self.base
         if self.old is not None:
             before, x0 = self.old
             dx = int(round((x - x0) * 2.25 / 2))
@@ -45,9 +72,14 @@ class Camera:
                         a, b, c = score[k - 1:k + 2]
                         part = 0.5 * (a - c) / (a - 2 * b + c - 1e-9)
                     self.floor -= 2 * (lag[k] + np.clip(part, -0.5, 0.5))
-        self.old = (new, x)
-        self.correct(half)
+        if self.old is None or x - self.old[1] >= STEP:
+            self.old = (new, x)
+            self.correct(half)
+            self.base = self.floor
         return self.floor
+
+    def nudge(self, rows):
+        self.base += rows
 
     def correct(self, half):
         bright = (half[:, 150:490:3, :3].min(2) > 185).mean(1)

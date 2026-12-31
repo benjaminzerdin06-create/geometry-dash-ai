@@ -288,11 +288,11 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
     return out[:m], past[:m], score[:m], parent[:m]
 
 
-def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000):
-    """Best button for every frame until end. Returns (presses, furthest x, reached end)."""
+def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=(0, 0)):
+    """old: the last two buttons before the start. Best button for every frame until end. Returns (presses, furthest x, reached end)."""
     lo, hi = index(boxes, end, x)
     states = np.repeat((start_state() if start is None else start)[None], 3, 0)[None].copy()
-    old = np.zeros((1, 2), np.int64)
+    old = np.array([old], np.int64)
     cost = np.zeros(1)
     history = []
     while x < end:

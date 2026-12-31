@@ -4,3 +4,4 @@ frames/
 last_run.json
 data/
 trial_*.npz
+live_log*
