@@ -21,6 +21,10 @@ OBJECTS = {}
 for i in (1, 2, 3, 4, 5, 6, 7):
     OBJECTS[i] = (SOLID, 30, 30, 0, 0)
 OBJECTS[40] = (SOLID, 30, 14, 0, 0)
+for i in (62, 65, 66, 68):          # thin platforms: middle, right end, left end, single
+    OBJECTS[i] = (SOLID, 30, 16, 0, 0)
+for i in (69, 70, 71, 72, 73, 74, 75, 83, 94):
+    OBJECTS[i] = (SOLID, 30, 30, 0, 0)
 OBJECTS[8] = (HAZARD, 6, 12, 0, 0)
 OBJECTS[39] = (HAZARD, 6, 5.6, 0, 0)
 OBJECTS[103] = (HAZARD, 4, 7.6, 0, 0)

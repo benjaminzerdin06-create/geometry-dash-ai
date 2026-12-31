@@ -19,6 +19,7 @@ NS = 12
 CELL = 30.0
 LATE = 10                       # steps a press may be late without failing
 FRAGILE = 400.0                 # cost of a spot where a small timing error is deadly
+WOBBLE = 4.0                    # how far off the ship may be when it turns back into a cube
 SPREAD = 3                      # the planner also flies copies this many steps early and late
 
 
@@ -214,6 +215,7 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
                         total += 60.0 * (LATE - k) / LATE
                         break
             alive = True
+            flying = s[MODE] == SHIP
             for k in range(FRAME):
                 was, used = s[GROUND], s[USED]
                 x = x0 + (k + 1) * SPEED / HZ
@@ -240,6 +242,11 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
                 if s[MODE] == SHIP:         # the ship steers itself back on course
                     other[:] = s
                     other[HELD] = press if j == 0 else old[i, 0]
+                    continue
+                if flying:                  # the real ship arrives a bit higher or lower
+                    other[:] = s
+                    other[HELD] = press if j == 0 else old[i, 0]
+                    other[Y] += WOBBLE if j == 0 else -WOBBLE
                     continue
                 for k in range(FRAME):
                     if j == 0:
@@ -300,9 +307,11 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000):
 
 
 @njit(cache=True)
-def steer(y, vy, want_y, want_vy):
-    """Ship control: hold the button when the ship will soon be below the planned path."""
-    return 1 if (y - want_y) + 6.0 * (vy - want_vy) < 0 else 0
+def steer(y, vy, want_y, want_vy, flip):
+    """Ship control: hold the button when the ship will soon be below the planned path
+    (above it while gravity is upside down, because the button then pushes down)."""
+    high = (y - want_y) + 6.0 * (vy - want_vy)
+    return 1 if (high > 0 if flip else high < 0) else 0
 
 
 @njit(cache=True)
@@ -322,7 +331,7 @@ def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
         press = now
         if s[MODE] == SHIP and k > lag:
             if k % 2 == 0:
-                held = steer(ys[k - lag] + noise[k], vs[k - lag], want[k - lag, 1], want[k - lag, 3])
+                held = steer(ys[k - lag] + noise[k], vs[k - lag], want[k - lag, 1], want[k - lag, 3], s[FLIP])
             press = held
         else:
             held = now
@@ -334,7 +343,7 @@ def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
 
 
 def trace(boxes, end, presses):
-    """The planned path: x, y, button, vertical speed, mode, floor for every step."""
+    """The planned path: x, y, button, vertical speed, mode, floor, upside down for every step."""
     lo, hi = index(boxes, end)
     s, x, out = start_state(), 0.0, []
     for k in range(len(presses) * FRAME):
@@ -342,7 +351,7 @@ def trace(boxes, end, presses):
         x += SPEED / HZ
         if step(s, x, p, boxes, lo, hi) <= 0:
             return np.array(out)
-        out.append((x, s[Y], p, s[VY], s[MODE], s[FLOOR]))
+        out.append((x, s[Y], p, s[VY], s[MODE], s[FLOOR], s[FLIP]))
     return np.array(out)
 
 

@@ -67,7 +67,7 @@ class Eyes(threading.Thread):
             self.old = (t, small)
         elif t - self.old[0] > 0.05:
             moved = (abs(small - self.old[1]).max(2) > 8).mean()
-            self.still = self.still + t - self.old[0] if moved < 0.025 else 0.0
+            self.still = self.still + t - self.old[0] if moved < 0.025 and small.mean() > 25 else 0.0
             self.old = (t, small)
 
     @staticmethod
@@ -178,7 +178,7 @@ def check():
 def sync(eyes, first, limit=6.0):
     """Waits for a fresh start and returns the time when the player was at x = 0."""
     begin = time.perf_counter()
-    seen, last = [], None
+    seen, last, row_ok = [], None, 0.0
     while time.perf_counter() - begin < limit:
         check()
         t, row, col = eyes.now
@@ -186,19 +186,16 @@ def sync(eyes, first, limit=6.0):
             time.sleep(0.0005)
             continue
         last = t
-        if row is None or abs(row - 483) > 4 or col is None:
-            seen = []
+        if row is not None and abs(row - 483) < 4:
+            row_ok = t
+        if col is None or t - row_ok > 0.15:     # the cube blinks right after a restart
             continue
-        if seen and not (-40 < col - seen[-1][1] < 1):
-            seen = []
-        if not seen and col < 1050:      # must watch it come in from the right
-            continue
-        seen.append((t, col))
-        if len(seen) >= 12 and col < 1150:
-            a = np.array(seen)
-            x = first - (a[:, 1] - PLAYER) / PX
-            zero = a[:, 0] - x / SPEED
-            return float(np.median(zero)), float(zero.std())
+        # every true reading of the first object gives the same start time; stray ones do not
+        zero = t - (first - (col - PLAYER) / PX) / SPEED
+        seen = [q for q in seen if t - q[0] < 0.6] + [(t, col, zero)]
+        same = np.array([q for q in seen if abs(q[2] - zero) < 0.003])
+        if len(same) >= 12 and same[0, 1] > 1050 and same[0, 1] - col > 40 and col < 1150:
+            return float(np.median(same[:, 2])), float(same[:, 2].std())
     return None
 
 
@@ -208,7 +205,7 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
         return None
     zero, spread = got
     place.zero, place.log = zero, []
-    path, last, missing = [], None, 0
+    path, last, missing, gone = [], None, 0, 0
     shots = list(shots)
     frame_time = FRAME / HZ
     ship_since, height, speed, down = None, 0.0, 0.0, False
@@ -233,7 +230,7 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
                     miss = seen - height
                     height += 0.5 * miss
                     speed += 0.12 * miss
-                    down = bool(steer(height, speed, want[k, 1], want[k, 3]))
+                    down = bool(steer(height, speed, want[k, 1], want[k, 3], want[k, 6]))
                 else:
                     height, speed = want[k, 1], want[k, 3]
                     down = bool(presses[min(max(i, 0), len(presses) - 1)])
@@ -248,7 +245,8 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
             if shots and path[-1][0] >= shots[0]:
                 PICTURES.append((path[-1][0], eyes.frame.copy()))
                 shots.pop(0)
-            if missing > 6 or eyes.still > 0.5:
+            gone = gone + 1 if row is None else 0
+            if missing > 6 or eyes.still > 0.5 or gone > 70:
                 break
         if now - zero > lv.end / SPEED + 1:
             break

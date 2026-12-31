@@ -30,3 +30,5 @@ py -3.12 -m venv .venv
 | Back on Track | **beaten** |
 | Polargeist | **beaten** |
 | Dry Out | **beaten**, first attempt |
+| Base After Base | **beaten** |
+| Can't Let Go | **beaten**, with one coin |
