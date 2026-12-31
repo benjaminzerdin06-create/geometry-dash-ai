@@ -195,6 +195,10 @@ class Map:
                     if kind == PAD:
                         l, d, r, u = settle(l, d, r, u)
                 rows.append([kind, l, d, r, u, action, (d + u) / 2])
+        blocks = np.array([q for q in rows if q[0] == SOLID], np.float64).reshape(-1, 7)
+        for q in rows:
+            if q[0] == PAD:
+                q[1:5] = seat(*q[1:5], blocks)
         # a floor that was off the screen, or might have spikes, counts as deadly
         p = np.exp(self.sum[:2] / np.maximum(self.seen[:2], 1)[..., None])
         risky = (self.seen[:2].sum(0) == 0) | (p[..., 2].max(0) > (0.45 if sure else 0.25))
@@ -241,6 +245,20 @@ def settle(l, d, r, u):
         l, r = mx - 12.5, mx + 12.5
     if abs(y - my) < 11:
         d, u = (my, my + 4) if y >= my else (my - 4, my)
+    return l, d, r, u
+
+
+def seat(l, d, r, u, solid):
+    """Moves a jump pad out of a block, to the side of it that it lies on or hangs under.
+
+    Blocks need not be on the grid. Inside of one, nothing would ever touch the pad. solid = boxes of blocks.
+    """
+    b = solid[(solid[:, 1] < r - 8) & (solid[:, 3] > l + 8) & (solid[:, 2] < u - 0.5) & (solid[:, 4] > d + 0.5)]
+    if len(b):
+        moves = np.r_[b[:, 4] - d, (b[:, 2] - u)[b[:, 2] > 5]]      # nothing hangs under the ground
+        move = moves[abs(moves).argmin()]
+        if abs(move) < 11:
+            d, u = d + move, u + move
     return l, d, r, u
 
 

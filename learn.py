@@ -13,7 +13,7 @@ import numpy as np
 
 from levels import HAZARD, PAD, PORTAL, SOLID, Level
 from look import AHEAD, EVERY, decide_seen
-from memory import settle
+from memory import seat, settle
 from sim import FLIP, FRAME, HZ, MODE, SHIP, SPEED, VY, Y, index, plan, start_state, step
 
 BACK = 200.0                    # units before a crash where planning starts again
@@ -39,6 +39,7 @@ class Experience:
         self.portals = []                   # portals it noticed because it moved differently
         self.turns = []                     # x, y, action, attempt of every time that this happened
         self.stood = []                     # x, y in this attempt where it stood on nothing
+        self.halls = []                     # x, mode, floor: how high the floor of a ship or ball part really is
 
     def doubt(self, boxes, x, share):
         """Leaves out some of the things around x at random: they might not really be there."""
@@ -56,6 +57,11 @@ class Experience:
         if floors or gates:
             out = np.vstack([out, *floors, *gates])
             out = out[np.argsort(out[:, 1], kind="stable")]
+        for x, mode, floor in self.halls:
+            i = (out[:, 0] == PORTAL) & (out[:, 5] == mode) & (out[:, 1] > x - 75) & (out[:, 1] < x + 45)
+            if i.any():
+                out = out.copy()
+                out[i, 6] = floor + (150 if mode == SHIP else 120) + 15
         if len(self.safe):
             sx, sy = self.safe.T
             keep, out = np.ones(len(out), bool), out.copy()
@@ -169,7 +175,14 @@ class Experience:
                 b = b[abs((b[:, 2] if flipped else b[:, 4]) - edge) < 9]
                 tiles = [q for q in tiles if ((b[:, 1] < q * 30 + 15) & (b[:, 3] > q * 30 + 15)).any()] or tiles
             left = tiles[0] * 30 + 2.5
-        self.pads.append([PAD, *settle(left, edge - 2, left + 25, edge + 2), kind, edge])
+        pad = settle(left, edge - 2, left + 25, edge + 2)
+        if boxes is not None:
+            pad = seat(*pad, boxes[boxes[:, 0] == SOLID])
+        self.pads.append([PAD, *pad, kind, edge])
+
+    def measured(self, x, mode, floor):
+        """The part that began at x has its floor at this height."""
+        self.halls = [h for h in self.halls if abs(h[0] - x) > 60 or h[1] != mode] + [[x, mode, floor]]
 
     def changed(self, x, y, action, last=None):
         """It moves differently since about x, y: it went through a portal that it did not see.

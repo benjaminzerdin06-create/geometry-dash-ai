@@ -160,6 +160,8 @@ class Body:
         self.gate = None                # the last portal
         self.asked = 0                  # step when it last checked if it moves the way it thinks
         self.since = 0                  # step since when it moves this way
+        self.entered = 0.0              # x where the way of moving changed last
+        self.rows = []                  # step, the floor's row on the screen
 
     def flown(self, end, before):
         """The path it really took, as something to follow next time. before = the path it followed."""
@@ -257,6 +259,7 @@ class Body:
             exp.changed(x, y, 11 if end[FLIP] else 10, self.gate)
         if end[MODE] != s[MODE]:
             exp.changed(x, y, int(end[MODE]), self.gate)
+            self.entered = x
             if end[MODE] != CUBE:
                 tall = 300.0 if end[MODE] == SHIP else 240.0
                 end[FLOOR] = max(0.0, np.floor((y - tall / 2) / 30) * 30)
@@ -268,6 +271,29 @@ class Body:
         self.odd, self.since = 0, k - 75
         return True
 
+    def room(self, floor, exp):
+        """In ship and ball parts the camera comes to rest in the middle between floor and ceiling.
+
+        So where it rests tells how high they are. The portal alone is not enough: its height is
+        rounded to whole blocks, and one that looks a bit too low can move the ceiling by a block.
+        """
+        s, ship = self.s, self.s[MODE] == SHIP
+        self.rows = [q for q in self.rows if q[0] > self.k - 45] + [(self.k, floor)]
+        rows = [q[1] for q in self.rows]
+        if s[MODE] == CUBE or self.k - self.rows[0][0] < 30 or max(rows) - min(rows) > 3:
+            return
+        base = (floor - (697.5 if ship else 629)) / PX
+        near = round(base / 30) * 30.0
+        if near < 0 or abs(base - near) > 5 or (self.k * SPEED / HZ - self.entered) < 75:
+            return
+        if near != s[FLOOR]:
+            tall = 300.0 if ship else 240.0
+            for x, q in [*self.whole, (self.x, s)]:
+                if x >= self.entered and q[MODE] == s[MODE]:
+                    q[FLOOR], q[CEIL] = near, near + tall
+        if self.entered:
+            exp.measured(self.entered, int(s[MODE]), near)
+
     def watch(self, k, y, press, boxes, lo, hi, exp):
         """Moves on to step k, where the player was seen at height y."""
         self.renumber(boxes)
@@ -277,6 +303,8 @@ class Body:
         self.k = k
         if way != (s[MODE], s[FLIP]):
             self.since = k
+        if way[0] != s[MODE]:
+            self.entered = self.x
         if s[USED] >= 0:
             self.last = boxes[int(s[USED])].copy()
             self.gate = self.last if self.last[0] == PORTAL else self.gate
@@ -498,6 +526,7 @@ def planner(name, seed, log, memory, crashes, found):
         exp.maybe = [tuple(q) for q in old["maybe"]] if "maybe" in old else []
         exp.floors = [tuple(q) for q in old["floors"]] if "floors" in old else []
         exp.portals = old["portals"].tolist() if "portals" in old else []
+        exp.halls = old["halls"].tolist() if "halls" in old else []
         far, best = float(old["far"]), old["press"].copy()
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
@@ -610,6 +639,7 @@ def planner(name, seed, log, memory, crashes, found):
         if s[MODE] != CUBE and s[FLOOR] == 0 and body.k == 0:
             s[MODE] = CUBE
         miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
+        body.room(floor, exp)
         misses.append(abs(miss))
         # if the physics got it wrong here, the route to repeat should hold what was seen
         body.states.append((x, s[Y] if abs(s[Y] - y) < 8 else y, s[VY], s[MODE], s[FLIP]))
@@ -704,7 +734,8 @@ def planner(name, seed, log, memory, crashes, found):
     known = level.part(0, far + 500)
     if memory:
         np.savez_compressed(memory, sum=known.sum, seen=known.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
-                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), portals=np.array(exp.portals).reshape(-1, 7), safe=exp.safe, far=far, press=best, want=flown,
+                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), portals=np.array(exp.portals).reshape(-1, 7),
+                            halls=np.array(exp.halls).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
                             whole=np.array([np.r_[v[0], v[1]] for v in whole]))
     np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=known.boxes(),
              sure=known.boxes(True), pads=np.array(exp.pads), paths=np.array(paths, object), made=np.array(made), allow_pickle=True)
