@@ -11,6 +11,8 @@ import numpy as np
 
 GAME = Path(r"X:\Steam\steamapps\common\Geometry Dash")
 
+ONLINE = Path(__file__).parent / "data" / "online"     # filled by online.py
+
 SOLID, HAZARD, PORTAL, PAD, ORB = range(5)
 LABELS = ["solid", "hazard", "portal", "pad", "orb"]
 
@@ -23,7 +25,7 @@ for i in (1, 2, 3, 4, 6, 7):         # 5 is only painted filling
 OBJECTS[40] = (SOLID, 30, 14, 0, 0)
 for i in (62, 65, 66, 68):          # thin platforms: middle, right end, left end, single
     OBJECTS[i] = (SOLID, 30, 16, 0, 0)
-for i in (69, 70, 71, 72, 74, 75, 83):       # 73 and 94 are painted filling, like 5
+for i in (69, 70, 71, 72, 74, 75, 83, 90, 91, 92, 93, 95, 96):       # 73 and 94 are painted filling, like 5
     OBJECTS[i] = (SOLID, 30, 30, 0, 0)
 OBJECTS[8] = (HAZARD, 6, 12, 0, 0)
 OBJECTS[39] = (HAZARD, 6, 5.6, 0, 0)
@@ -49,7 +51,8 @@ IGNORED = {5, 73, 94, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29
 
 
 def raw_objects(number: int) -> list[dict]:
-    raw = (GAME / "Resources" / "levels" / f"{number}.txt").read_bytes().strip()
+    folder = GAME / "Resources" / "levels" if number < 100 else ONLINE
+    raw = (folder / f"{number}.txt").read_bytes().strip()
     raw = raw.replace(b"-", b"+").replace(b"_", b"/")
     text = zlib.decompress(base64.b64decode(raw + b"=" * (-len(raw) % 4)), 47).decode()
     out = []

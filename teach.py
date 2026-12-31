@@ -57,6 +57,11 @@ def floors(lv, pictures, notes, want):
             out[i] = guess + moves[top]
         elif steady:
             out[i] = guess
+    # the camera glides, so a jump that is undone in the very next picture was a misreading
+    for i in range(1, len(out) - 1):
+        near = abs(notes[i + 1, 0] - notes[i - 1, 0]) < 120
+        if near and abs(out[i] - out[i - 1]) > 25 and abs(out[i + 1] - out[i - 1]) < 10:
+            out[i] = np.nan
     return out
 
 

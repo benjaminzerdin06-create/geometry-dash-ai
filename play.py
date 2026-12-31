@@ -333,20 +333,22 @@ def main():
     a.add_argument("--shots", default="", help="save pictures from START:END:STEP into frames/")
     a.add_argument("--log", default="last_run.json")
     a.add_argument("--record", default="", help="save pictures of the run to this .npz file")
+    a.add_argument("--every", type=float, default=40, help="units between recorded pictures")
     a = a.parse_args()
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     ctypes.windll.winmm.timeBeginPeriod(1)
     sys.setswitchinterval(0.0005)
 
     lv = Level(a.level)
-    saved = Path(__file__).parent / "routes" / f"{a.level}.json"
+    folder = Path(__file__).parent / "routes"
+    saved = (folder if a.level < 100 else folder / "online") / f"{a.level}.json"
     if saved.exists():
         presses = np.array([int(c) for c in json.loads(saved.read_text())["presses"]], np.int8)
     else:
         presses, x, ok = plan(lv.boxes, lv.end)
         if not ok:
             sys.exit(f"no route: the planner is stuck at x={x:.0f}")
-        saved.parent.mkdir(exist_ok=True)
+        saved.parent.mkdir(parents=True, exist_ok=True)
         saved.write_text(json.dumps({"presses": "".join(map(str, presses))}))
     # the first thing the start detector will see: a spike's centre or a block's left side
     low = lv.boxes[(lv.boxes[:, 0] <= HAZARD) & (lv.boxes[:, 2] < 10) & (lv.boxes[:, 4] > 8)][0]
@@ -361,7 +363,7 @@ def main():
     eyes.start()
     place = Place(eyes, lv)
     place.start()
-    recorder = Recorder(eyes, place)
+    recorder = Recorder(eyes, place, a.every)
     if a.record:
         recorder.start()
     begin = time.perf_counter()
