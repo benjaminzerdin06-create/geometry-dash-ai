@@ -542,6 +542,10 @@ def main():
     np.save(a.log.replace(".txt", "_trail.npy"), np.array(trail, float))
     Path(a.log.replace(".txt", "_ends.txt")).write_text("\n".join(map(str, ends)))
     print(f"{len(done)} attempts, furthest {max(done, default=0):.0f}, {eyes.count / (time.perf_counter() - begin):.0f} pictures a second")
+    if done and Path(a.log.replace(".txt", ".npz")).exists():       # where to look first
+        from crashes import report
+        seen = np.load(a.log.replace(".txt", ".npz"))
+        print("this round:", *report(seen["deaths"], seen["boxes"], len(done)), "all rounds:", *report(seen["deaths"], seen["boxes"])[:6], sep="\n  ")
     del n
     sh.mem.unlink()
 

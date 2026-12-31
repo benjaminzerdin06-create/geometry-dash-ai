@@ -10,6 +10,10 @@ REST = 514.7                    # the floor's row (720p) at the start of every l
 TILE = 67.5                     # rows per 30 units
 STEP = 24                       # units between compared pictures
 A, B = 130, 620                 # columns compared, in the half-size picture
+ME = (208, 262)                 # the player's columns: it falls while the scenery stands still
+MOST = 70                       # half-size rows that the camera can move between compared pictures
+EDGE = 40                       # rows at the top and bottom that are not looked for in the older picture
+STILL = 0.0004                  # how much a still camera is preferred when unsure
 
 
 def outline(half):
@@ -59,12 +63,16 @@ class Camera:
         if self.old is not None:
             before, x0 = self.old
             dx = int(round((x - x0) * 2.25 / 2))
-            width = B - A - dx
-            if width > 150:
-                now, then = new[70:290, A:A + width], before[:, A + dx:B]
-                score = cv2.matchTemplate(then, now, cv2.TM_CCORR_NORMED)[:, 0]     # shifts -70..70
-                lag = np.arange(len(score)) - 70
-                score = score - 0.0004 * np.abs(lag)    # prefer a still camera when unsure
+            cols = np.arange(A, B - max(dx, 0))
+            # where there is little scenery, the player itself would be followed instead
+            for c in (0, dx):
+                cols = cols[(cols + c < ME[0]) | (cols + c >= ME[1])]
+            now = new[EDGE:-EDGE, cols]
+            if dx >= 0 and len(cols) > 150 and (now > 0).mean() > 0.002:
+                then = np.pad(before[:, cols + dx], ((MOST - EDGE,) * 2, (0, 0)))
+                score = cv2.matchTemplate(then, now, cv2.TM_CCORR_NORMED)[:, 0]
+                lag = np.arange(len(score)) - MOST
+                score = score - STILL * np.abs(lag)
                 k = int(score.argmax())
                 if score[k] > 0.25:
                     part = 0.0
