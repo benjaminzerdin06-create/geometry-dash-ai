@@ -11,6 +11,7 @@ switching to another window. Four programs work side by side:
     dreamer  after every attempt, plans one careful route through all it knows so far
 """
 import argparse
+import copy
 import ctypes
 import os
 import multiprocessing as mp
@@ -43,7 +44,7 @@ SLIP = 0.04                     # units that the position is corrected at most, 
 START = -0.5                    # units travelled when a new attempt first shows on the screen
 
 # numbers shared by the three programs
-QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALIVE, READY, DEATH, FIX, READY2, D_END, D_NEW = range(18)
+QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALIVE, READY, DEATH, FIX, READY2, D_END, D_NEW, WON = range(19)
 
 
 class Shared:
@@ -178,6 +179,25 @@ class Body:
         return miss
 
 
+def careful(boxes, sure, end):
+    """Plans the level up to end with as much room around the ship as there is.
+
+    Returns the buttons, the path that goes with them and how far they get. The path has to come
+    from the same map as the buttons: with less room the same buttons lead somewhere else.
+    """
+    for room in (*ROOM, 0):
+        used = roomy(boxes, room) if room else boxes
+        presses, x, ok = plan(used, end, keep=600)
+        if ok:
+            break
+    if not ok:                              # maybe something it saw is not really there
+        other, x2, _ = plan(sure, end, keep=600)
+        if x2 > x:
+            used, presses, x = sure, other, x2
+    way = trace(used, x + 60, presses)
+    return presses, way, min(x, way[-1, 0]) if len(way) else 0.0
+
+
 def dreamer(name, jobs):
     """Plans the known part of the level from start to end, more carefully than there is time for while playing."""
     sh = Shared(name)
@@ -190,15 +210,7 @@ def dreamer(name, jobs):
         except queue.Empty:
             continue
         boxes, sure, end = job
-        for room in (*ROOM, 0):
-            presses, x, ok = plan(roomy(boxes, room), end, keep=600)
-            if ok:
-                break
-        if not ok:                              # maybe something it saw is not really there
-            other, x2, _ = plan(sure, end, keep=600)
-            if x2 > x:
-                boxes, presses, x = sure, other, x2
-        way = trace(boxes, x + 60, presses)
+        presses, way, x = careful(boxes, sure, end)
         if len(way) < 60:
             continue
         rows = np.minimum(np.arange(1, len(presses) + 1) * FRAME + SPREAD - 1, len(way) - 1)
@@ -207,7 +219,7 @@ def dreamer(name, jobs):
         sh.dream[:len(presses)] = presses
         sh.dwant[:] = 0
         sh.dwant[:len(presses)] = np.column_stack([way[rows][:, [1, 3, 4, 6]], np.ones(len(rows))])
-        n[D_END] = min(x, way[-1, 0])
+        n[D_END] = x
         n[D_NEW] += 1
 
 
@@ -230,6 +242,7 @@ def planner(name, seed, log, memory, jobs):
         sh.press[:], sh.want[:] = best, flown
     n[READY2] = 1
     body, ways, route, used, weak = None, None, 0.0, 0, False
+    before = exp
     if far:
         known = level.part(0, far + 330)
         jobs.put((exp.fix(known.boxes()), exp.fix(known.boxes(True)), far + 230))
@@ -240,6 +253,7 @@ def planner(name, seed, log, memory, jobs):
                 path = path[path[:, 0] <= x]
                 paths.append(path)
                 if len(path) > 8:
+                    before = copy.deepcopy(exp)
                     exp.add(path, True)         # only real sightings: a line between them could cut a corner
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
                     if x > far + 20:
@@ -361,6 +375,9 @@ def planner(name, seed, log, memory, jobs):
         sh.press[first + len(presses):first + len(presses) + 60] = 0
         plans += 1
         ms.append((time.perf_counter() - begun) * 1000)
+    if n[WON]:                          # the last attempt did not end in a crash after all
+        exp = before
+        print("finished the level", file=out, flush=True)
     whole = level.part(0, far + 500)
     if memory:
         np.savez_compressed(memory, sum=whole.sum, seen=whole.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
@@ -494,6 +511,7 @@ def main():
                     scroll = Scroll()
                     quiet = t
                 elif t - quiet > 8:
+                    n[WON] = tries > 0
                     print("no new attempt for 8 seconds: the level is finished, or something is in the way")
                     break
             if not dead:
