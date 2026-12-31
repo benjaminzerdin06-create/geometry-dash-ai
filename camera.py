@@ -13,6 +13,7 @@ A, B = 130, 620                 # columns compared, in the half-size picture
 ME = (208, 262)                 # the player's columns: it falls while the scenery stands still
 MOST = 70                       # half-size rows that the camera can move between compared pictures
 EDGE = 40                       # rows at the top and bottom that are not looked for in the older picture
+EMPTY = 0.004                   # with less scenery than this, a comparison says nothing
 STILL = 0.0004                  # how much a still camera is preferred when unsure
 
 
@@ -55,9 +56,17 @@ class Camera:
         self.old = None
         self.ground = 0             # pictures in a row that showed the ground
         self.wrong = []             # how far off recent lines were
+        self.me = None              # the player's row and height in the older picture
+        self.blind = False          # nothing to see: the height comes from the planned jump
 
-    def see(self, half, x):
-        """Takes the next half-size picture and the player's position; returns the floor's row."""
+    def see(self, half, x, row=None, height=None):
+        """Takes the next half-size picture and the player's position; returns the floor's row.
+
+        row, height = where the player is in the picture and how high it should be by now. High up
+        there can be nothing else in view, and then only those tell how far the camera moved.
+        """
+        me = None if row is None or height is None or np.isnan(row + height) else (row, height)
+        self.blind = False
         new = outline(half)
         self.floor = self.base
         if self.old is not None:
@@ -68,7 +77,11 @@ class Camera:
             for c in (0, dx):
                 cols = cols[(cols + c < ME[0]) | (cols + c >= ME[1])]
             now = new[EDGE:-EDGE, cols]
-            if dx >= 0 and len(cols) > 150 and (now > 0).mean() > 0.002:
+            much = (now > 0).mean() if now.size else 0
+            self.blind = me is not None and self.me is not None and much < EMPTY
+            if self.blind:
+                self.floor += me[0] - self.me[0] + 2.25 * (me[1] - self.me[1])
+            elif dx >= 0 and len(cols) > 150 and much > 0.002:
                 then = np.pad(before[:, cols + dx], ((MOST - EDGE,) * 2, (0, 0)))
                 score = cv2.matchTemplate(then, now, cv2.TM_CCORR_NORMED)[:, 0]
                 lag = np.arange(len(score)) - MOST
@@ -81,7 +94,7 @@ class Camera:
                         part = 0.5 * (a - c) / (a - 2 * b + c - 1e-9)
                     self.floor -= 2 * (lag[k] + np.clip(part, -0.5, 0.5))
         if self.old is None or x - self.old[1] >= STEP:
-            self.old = (new, x)
+            self.old, self.me = (new, x), me
             self.correct(half)
             self.base = self.floor
         return self.floor

@@ -66,6 +66,17 @@ class Shared:
 
 
 # ---------------------------------------------------------------- seer
+def planned(want, x):
+    """The height that the player should have at x, or nan if there is no plan for there."""
+    i = (x / SPEED * HZ + 1 - SPREAD) / FRAME - 1       # row i belongs to the end of frame i
+    if not 0 <= i < FRAMES - 1:
+        return np.nan
+    a, b = want[int(i)], want[int(i) + 1]
+    if not (a[4] and b[4]):
+        return np.nan
+    return float(a[0] + (b[0] - a[0]) * (i - int(i)))
+
+
 def seer(name, eyes):
     """Follows the camera's height and builds the map."""
     from camera import Camera
@@ -91,7 +102,7 @@ def seer(name, eyes):
         x = (t - n[ZERO]) * SPEED
         if x < 0:
             continue
-        floor = cam.see(pic, x)
+        floor = cam.see(pic, x, row, planned(sh.want, x))
         n[S_TIME], n[S_FLOOR], n[S_ROW], n[S_SEQ] = t, floor, row, seq
         # physics knows the height better than the picture while the player stands somewhere
         if n[FIX]:

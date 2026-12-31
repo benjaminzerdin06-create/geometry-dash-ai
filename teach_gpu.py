@@ -16,6 +16,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+import draw
 from see import COLS, NAMES, ROWS, ready
 from teach import prepare
 
@@ -104,6 +105,8 @@ def main():
     a.add_argument("--size", type=int, default=32, help="width of the network")
     a.add_argument("--rare", type=float, default=0.25, help="how much more rare things count")
     a.add_argument("--batch", type=int, default=32)
+    a.add_argument("--drawn", type=int, default=0, help="also learn from this many pictures drawn by draw.py")
+    a.add_argument("--mix", type=float, default=0.5, help="how much of the time it looks at those")
     a.add_argument("--out", default="eyes_gpu.pt")
     a = a.parse_args()
     levels = sorted(int(p.stem) for p in (HERE / "data").glob("*.npz") if p.stem.isdigit())
@@ -122,6 +125,15 @@ def main():
             X.append(x), Y.append(y)
     # one part per level instead of joining them: that would need the memory twice
     sizes = np.array([len(x) for x in X])
+    share = np.sqrt(sizes) / np.sqrt(sizes).sum()       # short levels count a little more
+    if a.drawn:
+        kept = HERE / "data" / "small" / f"drawn_{a.drawn}_{'_'.join(map(str, sorted(a.hold)))}.npz"
+        if not kept.exists():
+            np.savez(kept, **dict(zip("xy", draw.many(draw.layouts(a.hold), a.drawn))))
+        d = np.load(kept)
+        X.append(torch.from_numpy(d["x"]).cuda()), Y.append(torch.from_numpy(d["y"]).cuda())
+        sizes, share = np.append(sizes, len(d["x"])), np.append(share * (1 - a.mix), a.mix)
+        print(f"{len(d['x'])} drawn pictures ready after {time.time() - begin:.0f} s", flush=True)
     count = sum(torch.bincount(y.flatten().long(), minlength=14).double() for y in Y)
     weight = (count.sum() / (count + 1)).pow(a.rare).float()
     weight = (weight / weight[1]).clamp(max=12)
@@ -129,7 +141,6 @@ def main():
     print(f"{sizes.sum()} pictures, {sum(p.numel() for p in net.parameters())} numbers in the network", flush=True)
     best = torch.optim.AdamW(net.parameters(), lr=2e-3, weight_decay=0.02)
     rng, begin, steps, seen = np.random.default_rng(0), time.time(), 0, 0
-    share = np.sqrt(sizes) / np.sqrt(sizes).sum()       # short levels count a little more
     while (gone := (time.time() - begin) / 60 / a.minutes) < 1:
         for g in best.param_groups:
             g["lr"] = 2e-3 * min(steps / 200 + 0.02, 1) * (0.5 + 0.5 * np.cos(np.pi * gone))
