@@ -27,3 +27,6 @@ py -3.12 -m venv .venv
 | Level | Best |
 | --- | --- |
 | Stereo Madness | **beaten** |
+| Back on Track | **beaten** |
+| Polargeist | **beaten** |
+| Dry Out | **beaten**, first attempt |

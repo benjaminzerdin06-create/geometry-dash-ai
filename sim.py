@@ -14,10 +14,12 @@ K = 54.0 / HZ                   # the game's own time unit, per step
 GRAVITY, JUMP = 0.958199, 11.180032
 CUBE, SHIP, BALL = 0, 1, 2
 # state columns
-Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE = range(11)
-NS = 11
+Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED = range(12)
+NS = 12
 CELL = 30.0
-LATE = 8                        # steps a press may be late without failing
+LATE = 10                       # steps a press may be late without failing
+FRAGILE = 400.0                 # cost of a spot where a small timing error is deadly
+SPREAD = 3                      # the planner also flies copies this many steps early and late
 
 
 def start_state():
@@ -51,12 +53,14 @@ def step(s, x, press, boxes, lo, hi):
     else:
         s[SINCE] = 1 if s[HELD] else min(s[SINCE] + 1, 99)
     s[HELD] = 1 if press else 0
+    s[FIRED] = min(s[FIRED] + 1, 99)    # steps since a press last did something
     up = -1.0 if s[FLIP] else 1.0
     mode = int(s[MODE])
     v = s[VY] * up              # speed away from the ground
     if mode == CUBE:
         if s[GROUND] and press:
             v = JUMP
+            s[FIRED] = 0
             s[GROUND] = 0
             s[FRESH] = 0
         else:
@@ -64,6 +68,7 @@ def step(s, x, press, boxes, lo, hi):
     elif mode == BALL:
         if s[GROUND] and s[FRESH]:
             s[FLIP] = 0.0 if s[FLIP] else 1.0
+            s[FIRED] = 0
             s[FRESH] = 0
             s[GROUND] = 0
             up = -up
@@ -159,6 +164,8 @@ def step(s, x, press, boxes, lo, hi):
             if s[USED] == i or (kind == 4 and not s[FRESH]):
                 continue
             s[USED] = i
+            if kind == 4:
+                s[FIRED] = 0
             s[FRESH] = 0
             s[GROUND] = 0
             up = -1.0 if s[FLIP] else 1.0
@@ -176,24 +183,31 @@ def step(s, x, press, boxes, lo, hi):
 
 
 @njit(cache=True)
-def expand(states, cost, x0, boxes, lo, hi, comfort, toggle):
-    """Tries the button up and down for one frame from every state."""
+def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle):
+    """Tries the button up and down for one frame from every state.
+
+    Each state holds three players: early, on time and late. old holds the last two
+    buttons, which the later players are still reacting to.
+    """
     n = len(states)
-    out = np.empty((2 * n, NS))
+    out = np.empty((2 * n, 3, NS))
+    past = np.empty((2 * n, 2), np.int64)
     score = np.empty(2 * n)
     parent = np.empty(2 * n, np.int64)
     m = 0
     for i in range(n):
         for press in (0, 1):
-            s = states[i].copy()
+            trio = states[i].copy()
+            s = trio[1]
             total = cost[i]
-            if press != s[HELD]:
+            if press != old[i, 0]:
                 total += toggle
             if press and s[MODE] != SHIP:
                 total += 0.05       # no pointless holding
-            if not press and s[HELD] and s[SINCE] > -12:
-                total += 20.0 * (12 + s[SINCE]) / 12 + 5    # very short tap
-            if press and not s[HELD] and s[MODE] != SHIP and s[GROUND]:
+            first = trio[0]
+            if not press and first[HELD] and first[SINCE] > -12:
+                total += 20.0 * (12 + first[SINCE]) / 12 + 5    # very short tap
+            if press and not first[HELD] and s[MODE] != SHIP and s[GROUND]:
                 late = s.copy()         # would a slightly late press still work?
                 for k in range(LATE):
                     if step(late, x0 + (k + 1) * SPEED / HZ, 0, boxes, lo, hi) <= 0 or not late[GROUND]:
@@ -201,47 +215,79 @@ def expand(states, cost, x0, boxes, lo, hi, comfort, toggle):
                         break
             alive = True
             for k in range(FRAME):
-                was = s[GROUND]
-                near = step(s, x0 + (k + 1) * SPEED / HZ, press, boxes, lo, hi)
+                was, used = s[GROUND], s[USED]
+                x = x0 + (k + 1) * SPEED / HZ
+                button = old[i, 0] if k < SPREAD else press
+                if not button and s[HELD] and s[MODE] != SHIP and s[FIRED] < 12:
+                    total += 6.0 * (12 - s[FIRED])      # let go too soon after it worked
+                near = step(s, x, button, boxes, lo, hi)
                 if near <= 0:
                     alive = False
                     break
                 room = 25.0 if s[MODE] == SHIP else comfort
                 if near < room:
                     total += (room - near) ** 2 * (0.1 if s[MODE] == SHIP else 1.0)
+                if s[USED] != used and boxes[int(s[USED]), 0] == 4 and s[SINCE] > -10:
+                    total += 6.0 * (10 + s[SINCE])      # better to press well before an orb
                 if s[MODE] == SHIP:
                     total += 0.25 * s[VY] ** 2          # gentle flight leaves room to correct
                 if s[MODE] == CUBE and s[GROUND] and not was and 0 < s[SINCE] < 14:
                     total += 60.0 * (14 - s[SINCE]) / 14    # let go just before landing: risky
+            for j in (0, 2):
+                if not alive:
+                    break
+                other = trio[j]
+                if s[MODE] == SHIP:         # the ship steers itself back on course
+                    other[:] = s
+                    other[HELD] = press if j == 0 else old[i, 0]
+                    continue
+                for k in range(FRAME):
+                    if j == 0:
+                        b = press
+                    else:
+                        b = old[i, 1] if k < 2 * SPREAD - FRAME else old[i, 0]
+                    if step(other, x0 + (k + 1) * SPEED / HZ, b, boxes, lo, hi) <= 0:
+                        total += FRAGILE
+                        other[:] = s
+                        other[HELD] = press if j == 0 else old[i, 0]
+                        break
+                if other[MODE] != s[MODE] or other[FLIP] != s[FLIP]:
+                    total += 2.0
+                elif abs(other[Y] - s[Y]) > 45:
+                    total += 5.0            # a small timing error leads somewhere else
             if alive:
-                out[m] = s
+                out[m] = trio
+                past[m, 0], past[m, 1] = press, old[i, 0]
                 score[m] = total
                 parent[m] = i * 2 + press
                 m += 1
-    return out[:m], score[:m], parent[:m]
+    return out[:m], past[:m], score[:m], parent[:m]
 
 
 def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000):
     """Best button for every frame until end. Returns (presses, furthest x, reached end)."""
     lo, hi = index(boxes, end)
-    states = (start_state() if start is None else start)[None].copy()
+    states = np.repeat((start_state() if start is None else start)[None], 3, 0)[None].copy()
+    old = np.zeros((1, 2), np.int64)
     cost = np.zeros(1)
     history = []
     while x < end:
-        new, score, parent = expand(states, cost, x, boxes, lo, hi, comfort, toggle)
-        if not len(new):
+        trio, past, score, parent = expand(states, old, cost, x, boxes, lo, hi, comfort, toggle)
+        if not len(trio):
             break
         order = np.argsort(score, kind="stable")
-        new, score, parent = new[order], score[order], parent[order]
+        trio, past, score, parent = trio[order], past[order], score[order], parent[order]
+        new = trio[:, 1]
         key = np.column_stack([np.round(new[:, Y] * 1.0), np.round(new[:, VY] * 2),
                                new[:, [MODE, FLIP, GROUND, HELD, FRESH]],
-                               np.clip(new[:, SINCE], -12, 14) // 4 + 3]).astype(np.int64)
+                               past, np.clip(new[:, SINCE], -12, 14) // 4 + 3,
+                               np.minimum(new[:, FIRED], 12) // 4]).astype(np.int64)
         code = np.zeros(len(key), np.int64)
         for col in key.T:
             code = code * 4099 + col
         _, first = np.unique(code, return_index=True)
         first = np.sort(first)[:keep]
-        states, cost = new[first], score[first]
+        states, old, cost = trio[first], past[first], score[first]
         history.append(parent[first])
         x += FRAME * SPEED / HZ
     presses = []
@@ -254,24 +300,6 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000):
 
 
 @njit(cache=True)
-def run(presses, shifts, boxes, lo, hi):
-    """Plays a plan with every button change moved by its own shift. Returns the x reached."""
-    s = np.zeros(NS)
-    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = 15, 1, 1e9, -1, 99
-    x, now, change = 0.0, 0, 0
-    n = len(presses) * FRAME
-    edges = [i for i in range(1, len(presses)) if presses[i] != presses[i - 1]]
-    for k in range(n):
-        while change < len(edges) and k >= edges[change] * FRAME + shifts[change]:
-            now = presses[edges[change]]
-            change += 1
-        x += SPEED / HZ
-        if step(s, x, now, boxes, lo, hi) <= 0:
-            return x
-    return x
-
-
-@njit(cache=True)
 def steer(y, vy, want_y, want_vy):
     """Ship control: hold the button when the ship will soon be below the planned path."""
     return 1 if (y - want_y) + 6.0 * (vy - want_vy) < 0 else 0
@@ -279,7 +307,8 @@ def steer(y, vy, want_y, want_vy):
 
 @njit(cache=True)
 def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
-    """Like run(), but ship sections are steered using late, noisy height readings."""
+    """Plays a plan with every button change moved by its own shift. Ship sections
+    are steered using late, noisy height readings. Returns the x reached."""
     s = np.zeros(NS)
     s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = 15, 1, 1e9, -1, 99
     x, now, change = 0.0, 0, 0
@@ -287,7 +316,7 @@ def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
     ys, vs = np.zeros(n + 1), np.zeros(n + 1)
     edges = [i for i in range(1, len(presses)) if presses[i] != presses[i - 1]]
     for k in range(n):
-        while change < len(edges) and k >= edges[change] * FRAME + shifts[change]:
+        while change < len(edges) and k >= edges[change] * FRAME + SPREAD + shifts[change]:
             now = presses[edges[change]]
             change += 1
         press = now
@@ -308,12 +337,12 @@ def trace(boxes, end, presses):
     """The planned path: x, y, button, vertical speed, mode, floor for every step."""
     lo, hi = index(boxes, end)
     s, x, out = start_state(), 0.0, []
-    for p in presses:
-        for _ in range(FRAME):
-            x += SPEED / HZ
-            if step(s, x, int(p), boxes, lo, hi) <= 0:
-                return np.array(out)
-            out.append((x, s[Y], p, s[VY], s[MODE], s[FLOOR]))
+    for k in range(len(presses) * FRAME):
+        p = int(presses[max(k - SPREAD, 0) // FRAME])
+        x += SPEED / HZ
+        if step(s, x, p, boxes, lo, hi) <= 0:
+            return np.array(out)
+        out.append((x, s[Y], p, s[VY], s[MODE], s[FLOOR]))
     return np.array(out)
 
 
@@ -332,23 +361,31 @@ def sturdiness(boxes, end, presses, spread=1.5, tries=200, seed=0):
 
 
 if __name__ == "__main__":
+    import argparse
     import json
-    import sys
     import time
     from pathlib import Path
 
     from levels import Level
-    for n in map(int, sys.argv[1:] or ["1"]):
+    a = argparse.ArgumentParser()
+    a.add_argument("levels", type=int, nargs="+")
+    a.add_argument("--comfort", type=float, default=8.0)
+    a = a.parse_args()
+    for n in a.levels:
         lv = Level(n)
         t = time.time()
-        p, x, ok = plan(lv.boxes, lv.end)
+        p, x, ok = plan(lv.boxes, lv.end, comfort=a.comfort)
         share, fails = sturdiness(lv.boxes, lv.end, p)
         spots, counts = np.unique(np.round(np.array(fails) / 50) * 50, return_counts=True)
         worst = sorted(zip(counts.tolist(), spots.tolist()), reverse=True)[:6]
         if ok:
             out = Path(__file__).parent / "routes" / f"{n}.json"
             out.parent.mkdir(exist_ok=True)
-            out.write_text(json.dumps({"presses": "".join(map(str, p))}))
-        print(f"level {n}: {'route found' if ok else 'stuck'} at {100 * x / lv.end:.0f}% "
+            old = json.loads(out.read_text()).get("sturdy", -1) if out.exists() else -1
+            typical = float(np.mean([min(f, lv.end) for f in fails] + [lv.end] * round(200 * share))) / lv.end
+            if share + typical > old:       # keep the sturdiest route found so far
+                out.write_text(json.dumps({"sturdy": share + typical, "comfort": a.comfort,
+                                           "presses": "".join(map(str, p))}))
+        print(f"level {n} comfort {a.comfort}: {'route found' if ok else 'stuck'} at {100 * x / lv.end:.0f}% "
               f"(x={x:.0f}), {int((np.diff(p) == 1).sum())} presses, {time.time() - t:.1f}s, "
               f"finishes {100 * share:.0f}% with timing errors, weak spots (count, x) {worst}", flush=True)

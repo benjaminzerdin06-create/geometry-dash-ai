@@ -19,7 +19,7 @@ import numpy as np
 import win32gui
 
 from levels import HAZARD, SOLID, Level
-from sim import FRAME, HZ, SHIP, SPEED, plan, steer, trace
+from sim import FRAME, HZ, SHIP, SPEED, SPREAD, plan, steer, trace
 
 u32 = ctypes.windll.user32
 TITLE = "Geometry Dash"
@@ -47,6 +47,8 @@ class Eyes(threading.Thread):
         self.now = (0.0, None, None)     # time, player row, spike centre column
         self.count = 0
         self.frame = None
+        self.still = 0.0                 # how long the picture has not been scrolling
+        self.old = None
 
     def run(self):
         with mss.MSS() as m:
@@ -54,14 +56,25 @@ class Eyes(threading.Thread):
                 t = time.perf_counter()
                 f = np.frombuffer(m.grab(self.area).bgra, np.uint8).reshape(H, W, 4)
                 self.frame = f
+                self.watch(t, f)
                 self.now = (t, self.player(f), self.spike(f))
                 self.count += 1
+
+    def watch(self, t, f):
+        """After a crash the level stops scrolling, whatever its colours are."""
+        small = f[::12, ::12, :3].astype(np.int16)
+        if self.old is None:
+            self.old = (t, small)
+        elif t - self.old[0] > 0.05:
+            moved = (abs(small - self.old[1]).max(2) > 8).mean()
+            self.still = self.still + t - self.old[0] if moved < 0.025 else 0.0
+            self.old = (t, small)
 
     @staticmethod
     def player(f):
         p = f[:, 436:504].astype(np.int16)
-        green = (p[..., 1] > 200) & (p[..., 2] < 200) & (p[..., 2] > 80) & (p[..., 0] < 80)
-        cyan = (p[..., 1] > 200) & (p[..., 2] < 80) & (p[..., 0] > 200)
+        green = (p[..., 1] > 240) & (abs(p[..., 2] - 125) < 14) & (p[..., 0] < 25)
+        cyan = (p[..., 1] > 240) & (p[..., 2] < 25) & (p[..., 0] > 240)
         amount = (green | cyan).sum(1)
         rows = np.nonzero(amount > 5)[0]
         if not len(rows):
@@ -203,7 +216,7 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
         check()
         zero = place.zero
         now = time.perf_counter()
-        i = int((now - zero + delay) / frame_time)
+        i = int((now - zero + delay - SPREAD / HZ) / frame_time)
         t, row, _ = eyes.now
         k = min(max(int((t - zero) * HZ), 0), len(want) - 1)
         if want[k, 4] == SHIP:
@@ -231,11 +244,11 @@ def attempt(eyes, place, keys, lv, presses, want, first, delay, shots=()):
         if t != last:
             last = t
             path.append((round((t - zero) * SPEED, 1), row))
-            missing = missing + 1 if row is None else 0
+            missing = missing + 1 if row is None and eyes.still > 0.2 else 0
             if shots and path[-1][0] >= shots[0]:
                 PICTURES.append((path[-1][0], eyes.frame.copy()))
                 shots.pop(0)
-            if missing > (12 if not shots else 400):
+            if missing > 6 or eyes.still > 0.5:
                 break
         if now - zero > lv.end / SPEED + 1:
             break
@@ -290,8 +303,9 @@ def main():
             sys.exit(f"no route: the planner is stuck at x={x:.0f}")
         saved.parent.mkdir(exist_ok=True)
         saved.write_text(json.dumps({"presses": "".join(map(str, presses))}))
-    hz = lv.boxes[lv.boxes[:, 0] == HAZARD]
-    first = float((hz[0, 1] + hz[0, 3]) / 2)
+    # the first thing the start detector will see: a spike's centre or a block's left side
+    low = lv.boxes[(lv.boxes[:, 0] <= HAZARD) & (lv.boxes[:, 2] < 10) & (lv.boxes[:, 4] > 8)][0]
+    first = float(low[1] if low[0] == SOLID else (low[1] + low[3]) / 2)
 
     win = win32gui.FindWindow(None, TITLE)
     left, top = win32gui.ClientToScreen(win, (0, 0))
@@ -311,11 +325,14 @@ def main():
                 print("could not see the start of an attempt")
                 break
             runs.append(r)
-            print(f"attempt {len(runs)}: reached {r['percent']}% (x={r['x']:.0f}), "
+            done = r["x"] > lv.end - 450
+            print(f"attempt {len(runs)}: {'FINISHED, ' if done else ''}reached {r['percent']}% (x={r['x']:.0f}), "
                   f"start timing spread {r['spread_ms']} ms", flush=True)
             seen = np.array(r["place"]).reshape(-1, 2)
             print(f"   {len(seen)} position checks, last corrections (units):", seen[-10:, 1].tolist())
             print("   ahead of plan / mismatch:", timing(r["path"], want), flush=True)
+            if done:
+                break
     except Stop as e:
         print("stopped:", e)
     finally:
