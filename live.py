@@ -124,6 +124,9 @@ def seer(name, eyes):
         x = (t - n[ZERO]) * SPEED
         if x < 0:
             continue
+        if not pic.any():                       # the picture turns around: the camera moves on meanwhile
+            n[S_FLOOR] = cam.coast(x, row, planned(sh.want, x))
+            continue
         floor = cam.see(pic, x, row, planned(sh.want, x))
         n[S_TIME], n[S_FLOOR], n[S_ROW], n[S_SEQ] = t, floor, row, seq
         # physics knows the height better than the picture while the player stands somewhere
@@ -1069,6 +1072,8 @@ def main():
                 half = cv2.resize(frame[..., :3], (640, 360), interpolation=cv2.INTER_AREA)
                 if turning:                     # most of the time nothing is where it belongs then
                     half = upright(half, spot[0]) if spot else None
+                    if half is None and row is not None:
+                        half = np.zeros((360, 640, 3), np.uint8)        # only the player's row can be used
                 if half is not None:
                     n[TIME], n[ROW] = t, np.nan if row is None else row
                     sh.pic[(int(n[SEQ]) + 1) % 2] = half

@@ -81,6 +81,7 @@ class Camera:
         self.rule = (REST, None)    # the floor's row by the camera's own rule, and where that was
         self.way = 0.0              # how far the floor moved by that rule since the older picture
         self.last = None            # where the last picture was, and the player's row in it
+        self.gap = False            # the last pictures showed nothing because the picture turned around
         self.stood = None           # since where the player stands still at the bottom of the screen
         self.blind = False          # nothing to see: the height comes from the planned jump
 
@@ -96,11 +97,22 @@ class Camera:
         new = np.where(soft < HARD, 0, soft)
         self.floor = self.base
         # by its own rule the camera follows a player on foot, and rests in all other parts
-        if me is not None and self.last is not None and x > self.last[0]:
-            push = np.mean([max(TOP - r, 0) - max(r - BOTTOM, 0) for r in (self.last[1], me[0])])
-            self.way += push * (1 - (1 - 1 / SLOW) ** ((x - self.last[0]) / 5.19))
-        self.last = None if me is None else (x, me[0])
+        if me is None:
+            self.last = None
+        else:
+            self.follow(x, me[0])
         ruled = max(self.base + self.way, REST) - self.base
+        if self.gap and self.old is not None:   # it may have moved far: compare around where it should be
+            down = int(round(ruled / 2))
+            old = np.roll(self.old[0], down, 0)
+            if down > 0:
+                old[:down] = 0
+            elif down < 0:
+                old[down:] = 0
+            self.old, self.me = (old, self.old[1]), self.me and (self.me[0] + 2 * down, self.me[1])
+            self.base, self.way, ruled = self.base + 2 * down, self.way - 2 * down, ruled - 2 * down
+            self.floor = self.base
+        self.gap = False
         if self.old is not None:
             before, x0 = self.old
             dx = int(round((x - x0) * 2.25 / 2))
@@ -163,6 +175,22 @@ class Camera:
         score = cv2.matchTemplate(then, new[EDGE:-EDGE, cols], cv2.TM_CCORR_NORMED)[:, 0]
         lag = np.arange(len(score)) - MOST
         return score - np.minimum(DRAG * np.abs(lag + ruled / 2), LIMIT), lag       # background moves too, a little
+
+    def coast(self, x, row=None, height=None):
+        """Instead of see() while the picture turns around and shows nothing: only the camera's rule is left."""
+        if row is None or height is None or np.isnan(row + height):
+            return self.floor                   # the next row fills this gap too
+        self.follow(x, row)
+        self.floor, self.gap = max(self.base + self.way, REST), True
+        self.rule = (self.floor, x)
+        return self.floor
+
+    def follow(self, x, row):
+        """Moves on to x by the camera's own rule."""
+        if self.last is not None and x > self.last[0]:
+            push = np.mean([max(TOP - r, 0) - max(r - BOTTOM, 0) for r in (self.last[1], row)])
+            self.way += push * (1 - (1 - 1 / SLOW) ** ((x - self.last[0]) / 5.19))
+        self.last = (x, row)
 
     def nudge(self, rows):
         self.base += rows
