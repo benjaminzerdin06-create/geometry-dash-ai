@@ -55,6 +55,12 @@ IGNORED = {5, 73, 94, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29
            107, 142}
 
 
+# ramps: number -> width, height. Unturned, they rise to the right.
+RAMPS = {}
+RAMP_LIKE = {326, 327, 673, 674, 682, 683, 689, 690, 1743, 1744}        # called decoration in the list of objects, but solid
+SLICE = 2.5                     # units: ramps and turned blocks are cut into upright slices of this width
+
+
 def more_kinds(path=Path(__file__).parent / "data" / "objects.json"):
     """Adds the kinds of later levels from a list of all objects, if there is one: number -> type, size, picture.
 
@@ -63,9 +69,15 @@ def more_kinds(path=Path(__file__).parent / "data" / "objects.json"):
     looks = {}
     for k, v in (json.loads(path.read_text()) if path.exists() else {}).items():
         k, kind, name = int(k), v["type"], str(v["frame"] or "")
-        if k in OBJECTS or k in IGNORED or k == 0 or "triangle" in name or "slope" in name:
-            continue                            # nobody knows slopes yet
         w, h = 30 * v["gridW"], 30 * v["gridH"]
+        if k in RAMP_LIKE or "triangle" in name and kind == "solid":
+            RAMPS[k] = {328: (30, 30), 329: (60, 30)}.get(k, (w, h))
+            looks[k] = name.replace("_001.png", "")
+            continue
+        if k in OBJECTS or k in IGNORED or k == 0 or "triangle" in name or "slope" in name:
+            if "triangle" in name or "slope" in name and kind == "deco":
+                IGNORED.add(k)
+            continue
         if kind == "solid" and w and h:
             OBJECTS[k] = (SOLID, w, h, 0, 0)
         elif kind == "hazard" and v.get("hitbox_radius"):
@@ -99,6 +111,41 @@ def raw_objects(number: int) -> list[dict]:
     return out
 
 
+def slices(p):
+    """A shape with straight sides, as upright boxes: left, bottom, right, top."""
+    l, r, out = p[:, 0].min(), p[:, 0].max(), []
+    n = max(int(np.ceil((r - l) / SLICE - 0.01)), 1)
+    for i in range(n):
+        a, b, ys = l + (r - l) * i / n, l + (r - l) * (i + 1) / n, []
+        for m in (a, b, *p[(p[:, 0] >= a) & (p[:, 0] <= b), 0]):
+            for (x0, y0), (x1, y1) in zip(p, np.roll(p, -1, 0)):
+                if min(x0, x1) - 1e-6 <= m <= max(x0, x1) + 1e-6:
+                    ys += [y0, y1] if abs(x1 - x0) < 1e-6 else [y0 + (y1 - y0) * (m - x0) / (x1 - x0)]
+        if ys and max(ys) - min(ys) > 0.5:
+            out.append((a, min(ys), b, max(ys)))
+    return out
+
+
+def first_moves(objects):
+    """How far every group of a newer level is moved right at its start."""
+    out = {}
+    for o in objects:
+        if o["1"] == "901" and "51" in o and float(o["2"]) <= 2 and float(o.get("10") or 0) <= 3:
+            g = out.setdefault(o["51"], [0.0, 0.0])
+            g[0] += float(o.get("28", 0))
+            g[1] += float(o.get("29", 0))
+    return out
+
+
+def placed(o, moves):
+    """Where an object really is, and its size sideways and upwards compared to normal."""
+    x, y, size = float(o["2"]), float(o["3"]), float(o.get("32", 1))
+    for g in o.get("57", "").split("."):
+        if g in moves:
+            x, y = x + moves[g][0], y + moves[g][1]
+    return x, y, abs(float(o.get("128", size))), abs(float(o.get("129", size)))
+
+
 class Level:
     """boxes: (n, 7) array of label, left, bottom, right, top, action, centre y; sorted by left."""
 
@@ -106,15 +153,28 @@ class Level:
         self.number = number
         rows, self.unknown = [], {}
         objects = raw_objects(number)
+        moves = first_moves(objects)
         for o in objects:
             kind = int(o["1"])
-            x, y = float(o["2"]), float(o["3"])
+            x, y, wide, tall = placed(o, moves)
+            if o.get("121") == "1":             # marked as not to be touched
+                continue
+            angle = float(o.get("6", 0))
+            if kind in RAMPS or kind in OBJECTS and OBJECTS[kind][0] == SOLID and round(angle) % 90:
+                w, h = RAMPS[kind] if kind in RAMPS else OBJECTS[kind][1:3]
+                p = np.array([(-w, -h), (w, -h), (w, h)] + ([] if kind in RAMPS else [(-w, h)])) / 2 * (wide, tall)
+                p *= (-1 if o.get("4") == "1" else 1, -1 if o.get("5") == "1" else 1)
+                a = np.radians(angle)           # clockwise
+                p = p @ np.array([(np.cos(a), -np.sin(a)), (np.sin(a), np.cos(a))]) + (x, y)
+                rows += [(SOLID, *q, 0, (q[1] + q[3]) / 2) for q in slices(p)]
+                continue
             if kind not in OBJECTS:
                 if kind not in IGNORED:
                     self.unknown.setdefault(kind, []).append((x, y))
                 continue
             label, w, h, dy, action = OBJECTS[kind]
-            turn = round(float(o.get("6", 0))) % 360
+            w, h, dy = w * wide, h * tall, dy * tall
+            turn = round(angle) % 360
             if turn in (90, 270):
                 w, h, dy = h, w, 0
             elif turn == 180:

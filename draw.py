@@ -14,7 +14,7 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from levels import GAME, HAZARD, NEW, OBJECTS, ORB, PAD, PORTAL, SOLID, Level, raw_objects
+from levels import GAME, HAZARD, NEW, OBJECTS, ORB, PAD, PORTAL, SOLID, Level, raw_objects, first_moves, placed
 
 PX = 1.125                      # pixels per unit in a half-size (640 x 360) picture
 ME = 469.5 / 2                  # the player's column
@@ -163,8 +163,9 @@ def additions(rng, known, x, up):
 def stamp(name, flip_x, flip_y, turn, size):
     """A picture at the right size and angle, and where its middle belongs compared to the object's."""
     p, (ox, oy) = sprites()[name]
-    p = cv2.resize(p, [max(round(v * PX / 2 * size), 1) for v in p.shape[1::-1]], interpolation=cv2.INTER_AREA)
-    ox, oy = ox * PX / 2 * size, oy * PX / 2 * size
+    wide, tall = size if isinstance(size, tuple) else (size, size)
+    p = cv2.resize(p, [max(round(v * PX / 2 * q), 1) for v, q in zip(p.shape[1::-1], (wide, tall))], interpolation=cv2.INTER_AREA)
+    ox, oy = ox * PX / 2 * wide, oy * PX / 2 * tall
     if flip_x:
         p, ox = p[:, ::-1], -ox
     if flip_y:
@@ -243,13 +244,15 @@ class Scene:
 
     def __init__(self, number):
         self.level = Level(number)
-        items = []
-        for o in raw_objects(number):
+        items, objects = [], raw_objects(number)
+        moves = first_moves(objects)
+        for o in objects:
             kind = int(o["1"])
             if kind not in LOOKS or LOOKS[kind] + "_001" not in sprites() and LOOKS[kind] + "_front_001" not in sprites():
                 continue
-            items.append((float(o["2"]), float(o["3"]), kind, o.get("4") == "1", o.get("5") == "1",
-                          round(float(o.get("6", 0))) % 360, float(o.get("32", 1))))
+            x, y, wide, tall = placed(o, moves)
+            items.append((x, y, kind, o.get("4") == "1", o.get("5") == "1", round(float(o.get("6", 0))) % 360,
+                          wide if abs(wide - tall) < 0.01 else (round(wide, 2), round(tall, 2))))
         items.sort(key=lambda i: (i[2] not in BEHIND, i[2] in OBJECTS and OBJECTS[i[2]][0] not in (SOLID, HAZARD), i[0]))
         self.items = items
         self.x = np.array([i[0] for i in items])
@@ -284,7 +287,7 @@ class Scene:
             # things slide or fade in at the edges of the screen
             fade = float(np.clip(min(c + 10, 650 - c) / 60, 0, 1))
             if shrink:
-                size, fade = size * max(round(fade, 1), 0.1), 1.0
+                size, fade = tuple(v * max(round(fade, 1), 0.1) for v in size) if isinstance(size, tuple) else size * max(round(fade, 1), 0.1), 1.0
             label = OBJECTS[kind][0] if kind in OBJECTS else -1
             if mask and kind in mask[0]:
                 names = mask[0][kind]
@@ -308,13 +311,14 @@ class Scene:
                     u, v = dust.triangular(-45, 0, 8, n) * way, dust.uniform(-32, 32, n)
                     self.sparks(canvas, c + u * np.cos(a) - v * np.sin(a), r + u * np.sin(a) + v * np.cos(a), own_colour(name + "_front_001"), fade, dust)
                 continue
-            big = size * (pulse if name.startswith(("ring", "gravring")) else 0.8 * pulse if name.startswith("d_ball") else 1)
+            big = pulse if name.startswith(("ring", "gravring")) else 0.8 * pulse if name.startswith("d_ball") else 1
+            big = tuple(round(v * big, 1) for v in size) if isinstance(size, tuple) else round(size * big, 1)
             if name.startswith("d_wheel"):
                 turn = (turn + spin) % 360
             if kind == 40:                              # its dark inside is a picture of its own
-                p, dx, dy = stamp(name + "_color_001", fx, fy, turn, round(big, 1))
+                p, dx, dy = stamp(name + "_color_001", fx, fy, turn, big)
                 paste(canvas, p, c + dx, r + dy, np.zeros(3, np.float32), fade)
-            p, dx, dy = stamp(name + "_001", fx, fy, turn, round(big, 1))
+            p, dx, dy = stamp(name + "_001", fx, fy, turn, big)
             if kind in (9, 61):                         # the spiky floor is drawn in black
                 paste(canvas, p, c + dx, r + dy, floor_ink, fade)
                 continue
