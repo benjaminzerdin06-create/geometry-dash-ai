@@ -536,15 +536,30 @@ def dreamer(name, jobs):
                 break
 
 
+def warm(sh):
+    """The first call of a compiled function can take seconds, so call them all before the game starts."""
+    box = np.array([[0, 90.0, 0, 120, 30, 0, 15]])
+    decide_seen(box, box, 0.0, start_state(), 320, 50)
+    ship = start_state()
+    ship[MODE], ship[Y], ship[CEIL], ship[GROUND] = SHIP, 150, 300, 0
+    decide_seen(box, box, 0.0, ship, 320, 50)
+    path_of(ship, 0, np.zeros(4, np.int8), 0, box, *index(box, 900.0))
+    steer(0.0, 0.0, 0.0, 0.0, 0.0)
+    doom(start_state(), 0, 4, sh.press, sh.want, np.zeros((1, 7)), *index(np.zeros((1, 7)), 90.0))
+    for mode in (CUBE, SHIP):           # a flight that fits nothing, so it tries everything
+        body = Body(sh.did, sh.want)
+        body.s[MODE], body.k = mode, 90
+        body.guess = [(k, 15.0, 15.0 + k * k / 40) for k in range(0, 91, 6)]
+        body.mistaken(sh.press, box, *index(box, 900.0), Experience(np.zeros((0, 7)), np.zeros((0, 7))))
+
+
 def planner(name, seed, log, memory, crashes, found):
     sh = Shared(name)
     n, level = sh.n, sh.map()
     exp = Experience(np.zeros((0, 7)), np.zeros((0, 7)))
     tries, far, stuck, redo, best, out = -1, 0.0, 0, 0.0, sh.press.copy(), open(log, "w")
     flown = sh.want.copy()              # the path that belongs to the best buttons
-    decide_seen(np.array([[0, 90.0, 0, 120, 30, 0, 15]]), np.array([[0, 90.0, 0, 120, 30, 0, 15]]), 0.0, start_state(), 320, 50)
-    steer(0.0, 0.0, 0.0, 0.0, 0.0)      # the first call is slow
-    doom(start_state(), 0, 4, sh.press, sh.want, np.zeros((1, 7)), *index(np.zeros((1, 7)), 90.0))
+    warm(sh)
     paths, whole = [], []
     if memory and Path(memory).exists():                # go on where the last session stopped
         old = np.load(memory)
@@ -602,7 +617,7 @@ def planner(name, seed, log, memory, crashes, found):
                     early = min(far - trap + 150, 900.0) if trap and x > far - 60 else 0.0
                     print(f"died at {x:.0f}, height {last_y:.0f}; furthest {far:.0f}, tries there {stuck}; "
                           f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times, warned {saved} times, height put right at {[round(v) for v in lifted]}; "
-                          f"no way out since {trap and round(trap)}, typical miss {np.median(misses):.1f}, plans {plans}, late {late}, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
+                          f"no way out since {trap and round(trap)}, typical miss {np.median(misses):.1f}, plans {plans}, late {late} of which {saves} used, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
                           + ("; late ones: picture {:.0f} ms old, map {:.0f} ms, plan {:.0f} ms".format(*np.median(slow, 0)[1:]) if slow else ""), file=out, flush=True)
                 sh.press[:], sh.want[:] = best, flown
                 body, used, ways = None, -1, None
@@ -620,7 +635,7 @@ def planner(name, seed, log, memory, crashes, found):
                 time.sleep(0.002)
                 continue
             tries, body, last = n[ATTEMPT], Body(sh.did, sh.want), 0
-            misses, ms, plans, late, slow, hurry = [], [], 0, 0, [], False
+            misses, ms, plans, late, saves, slow, hurry = [], [], 0, 0, 0, [], False
             lifted, n[LIFTED] = [], 0
             needs, calm = [], []                        # frames that the last quick plans took, and the others
             start, trap = max(0.0, far - max(300 * (1 + stuck // 2 % 6), redo, early)), None
@@ -747,17 +762,22 @@ def planner(name, seed, log, memory, crashes, found):
             many = min(max(many * min(max(0.08 / (time.perf_counter() - mapped), 0.7), 1.15), 100), MANY)
         else:
             needs = needs[-19:] + [took]
+        gone = 0
         if (time.perf_counter() - n[ZERO]) * HZ > (first - 1) * FRAME:      # too slow this time
             late, hurry = late + 1, True
             slow.append((x, (begun - t) * 1000, (mapped - begun) * 1000, (time.perf_counter() - mapped) * 1000))
-            continue
+            # still good if the buttons were the same until now, and a ship joins its path a moment later
+            gone = int((time.perf_counter() - n[ZERO]) * HZ) // FRAME + 2 - first
+            if len(presses) < gone + 8 or not (ahead[MODE] == SHIP and gone <= 10 or (presses[:gone] == sh.press[first:first + gone]).all()):
+                continue
+            saves += 1
         if crash:                       # is the new plan any better?
             if (first + len(presses)) * FRAME * SPEED / HZ < crash + 30:
                 continue
             start, left, same, bad, saved = 0.0, (round(x), round(y), round(float(w[0]))), 0, 0, saved + 1
         made.append((tries, x, x1, s[Y], s[VY], ahead[Y], len(presses), *np.r_[np.nonzero(np.diff(np.r_[0, presses]))[0], [-1] * 3][:3]))
         way = path_of(ahead, first, presses, old[0], boxes, lo, hi)
-        join = joins(way, presses, trail, lead, first) if (left or crash) and x < begin - 100 else 0
+        join = joins(way, presses, trail, lead, first) if (left or crash) and x < begin - 100 and not gone else 0
         if join and (first + join) * FRAME * SPEED / HZ < begin:    # the plan leads back to the path that worked
             keys, path = lead.copy(), trail.copy()
             keys[:first], path[:first] = sh.press[:first], sh.want[:first]
@@ -767,6 +787,7 @@ def planner(name, seed, log, memory, crashes, found):
                 start, lost, left, same, bad = begin, 0, None, 0, 0
                 rejoined += 1
                 continue
+        first, presses, way = first + gone, presses[gone:], way[gone:]
         sh.want[first:first + len(presses)] = way
         sh.press[first:first + len(presses)] = presses
         sh.press[first + len(presses):first + len(presses) + 60] = 0

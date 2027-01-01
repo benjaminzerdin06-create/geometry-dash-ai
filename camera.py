@@ -17,7 +17,10 @@ TOP, BOTTOM, SLOW = 200, 450, 10 # on foot the camera moves when the player is o
 DOUBT = 100                     # rows that the plan and that rule may disagree
 EMPTY = 0.002                   # with less scenery than this, a comparison says nothing
 HARD = 150                      # weaker edges can be the background, which hardly moves with the level
-STILL = 0.0004                  # how much a still camera is preferred when unsure
+SCENE = 0.1                     # how fast the background moves, compared with the level
+UNSURE, CLEAR = 0.55, 0.9       # a comparison that fits worse is done again without the background; the second
+                                # is for a camera that seems to stand still, because the background always does
+DRAG, LIMIT = 0.006, 0.15       # how much the camera's own rule counts when unsure, per half-size row and at most
 
 
 def outline(half):
@@ -26,6 +29,21 @@ def outline(half):
     e = np.minimum(np.abs(cv2.Sobel(grey, cv2.CV_32F, 0, 1)) + np.abs(cv2.Sobel(grey, cv2.CV_32F, 1, 0)), 300)
     e[e < 60] = 0               # the background only has soft edges
     return e
+
+
+def apart(new, old, dx):
+    """Both outlines without what hardly moved while the level moved on by dx: that is the background.
+
+    Long level lines go with it, if the camera stands still. The upright edges of blocks remain.
+    """
+    if dx < 4:                              # too close together to tell
+        return new, old
+    s, around = int(round(dx * SCENE)), np.ones((3, 3), np.uint8)
+    there, here = cv2.dilate(old, around), cv2.dilate(new, around)
+    a, b = new.copy(), old.copy()
+    a[:, :new.shape[1] - s][there[:, s:] > 0] = 0
+    b[:, s:][here[:, :new.shape[1] - s] > 0] = 0
+    return a, b
 
 
 class Grid:
@@ -61,6 +79,8 @@ class Camera:
         self.wrong = []             # how far off recent lines were
         self.me = None              # the player's row and height in the older picture
         self.rule = (REST, None)    # the floor's row by the camera's own rule, and where that was
+        self.way = 0.0              # how far the floor moved by that rule since the older picture
+        self.last = None            # where the last picture was, and the player's row in it
         self.stood = None           # since where the player stands still at the bottom of the screen
         self.blind = False          # nothing to see: the height comes from the planned jump
 
@@ -75,6 +95,12 @@ class Camera:
         soft = outline(half)
         new = np.where(soft < HARD, 0, soft)
         self.floor = self.base
+        # by its own rule the camera follows a player on foot, and rests in all other parts
+        if me is not None and self.last is not None and x > self.last[0]:
+            push = np.mean([max(TOP - r, 0) - max(r - BOTTOM, 0) for r in (self.last[1], me[0])])
+            self.way += push * (1 - (1 - 1 / SLOW) ** ((x - self.last[0]) / 5.19))
+        self.last = None if me is None else (x, me[0])
+        ruled = max(self.base + self.way, REST) - self.base
         if self.old is not None:
             before, x0 = self.old
             dx = int(round((x - x0) * 2.25 / 2))
@@ -94,21 +120,27 @@ class Camera:
                     if abs(self.floor - follow) > DOUBT:
                         self.floor = follow
             elif dx >= 0 and len(cols) > 150 and much >= EMPTY:
-                then = np.pad(before[:, cols + dx], ((MOST - EDGE,) * 2, (0, 0)))
-                score = cv2.matchTemplate(then, now, cv2.TM_CCORR_NORMED)[:, 0]
-                lag = np.arange(len(score)) - MOST
-                score = score - STILL * np.abs(lag)
+                score, lag = self.fits(new, before, cols, dx, ruled)
                 k = int(score.argmax())
+                still = abs(lag[k]) <= 1
+                if (score[k] < UNSURE or still and score[k] < CLEAR) and dx >= 4:       # maybe that is the background
+                    clean, old = apart(new, before, dx)
+                    if (clean[EDGE:-EDGE, cols] > 0).mean() >= EMPTY / 2:
+                        other, _ = self.fits(clean, old, cols, dx, ruled)
+                        if other.max() > (min(score[k], max(other[k] + 0.15, 0.4)) if still else score[k]):
+                            score, k = other, int(other.argmax())
                 if score[k] > 0.25:
                     part = 0.0
                     if 0 < k < len(score) - 1:
                         a, b, c = score[k - 1:k + 2]
                         part = 0.5 * (a - c) / (a - 2 * b + c - 1e-9)
                     self.floor -= 2 * (lag[k] + np.clip(part, -0.5, 0.5))
+                else:
+                    self.floor += ruled
         if self.old is None or x - self.old[1] >= STEP:
             self.old, self.me = (new, x), me
             self.correct(half, soft)
-            self.base = self.floor
+            self.base, self.way = self.floor, 0.0
         # on foot the camera follows the player down until it rests, so who stands there is on the ground
         half = 9 if me is not None and me[1] < 12 else 15       # a small one is lower
         if me is None or abs(me[0] - (REST - half * 2.25)) > 3:
@@ -120,6 +152,13 @@ class Camera:
             self.old, self.me, self.blind, self.wrong = (new, x), me, False, []
         self.rule = (follow if self.blind else self.floor, x)
         return self.floor
+
+    def fits(self, new, old, cols, dx, ruled):
+        """How well the new outline fits on the older one, for every move up or down."""
+        then = np.pad(old[:, cols + dx], ((MOST - EDGE,) * 2, (0, 0)))
+        score = cv2.matchTemplate(then, new[EDGE:-EDGE, cols], cv2.TM_CCORR_NORMED)[:, 0]
+        lag = np.arange(len(score)) - MOST
+        return score - np.minimum(DRAG * np.abs(lag + ruled / 2), LIMIT), lag       # background moves too, a little
 
     def nudge(self, rows):
         self.base += rows
