@@ -47,6 +47,8 @@ class Eyes(threading.Thread):
         self.on = True
         self.now = (0.0, None, None)     # time, player row, spike centre column
         self.count = 0
+        self.small = False               # the plan says that the player is a small one now
+        self.at = (0.0, 0.0)             # when and in which row the player was last seen
         self.frame = None
         self.still = 0.0                 # how long the picture has not been scrolling
         self.old = None
@@ -75,9 +77,21 @@ class Eyes(threading.Thread):
             self.still = self.still + t - self.old[0] if moved < 0.025 and small.mean() > 25 else 0.0
             self.old = (t, small)
 
-    @staticmethod
-    def player(f):
-        p = f[:, 436:504].astype(np.int16)
+    def player(self, f):
+        """The player's row, or None. Of several green things it takes the one closest to where it just was."""
+        found, now = self.greens(f), time.perf_counter()
+        if not found:
+            return None
+        if now - self.at[0] > 0.15:
+            row = max(found)[1]
+        else:                       # a whole player close by is better than a part of it that is even closer
+            row = min(found, key=lambda v: (abs(v[1] - self.at[1]) > 45, v[2], abs(v[1] - self.at[1])))[1]
+        self.at = now, row
+        return row
+
+    def greens(self, f):
+        """Everything that could be the player: how much green it has, its row, and if it looks like a small one."""
+        found, p = [], f[:, 436:504].astype(np.int16)
         green = (p[..., 1] > 240) & (abs(p[..., 2] - 125) < 14) & (p[..., 0] < 25)
         amount = green.sum(1)       # the outline is enough; scenery can share the cyan middle
         for wide, least, low, high in ((5, 300, 0, 105), (3, 110, 25, 61)):     # the second is for a small one
@@ -86,10 +100,14 @@ class Eyes(threading.Thread):
                 continue
             # the biggest unbroken group of rows is the player
             parts = np.split(rows, np.nonzero(np.diff(rows) > 12)[0] + 1)
-            part = max(parts, key=lambda r: amount[r].sum())
-            if amount[part].sum() >= least and low <= part[-1] - part[0] <= high:
-                return (part[0] + part[-1]) / 2
-        return None
+            if wide == 3 and not self.small:    # the pieces after a crash are small too: be strict
+                if found:
+                    break
+                parts = [max(parts, key=lambda r: amount[r].sum())]
+            for part in parts:
+                if amount[part].sum() >= least and low <= part[-1] - part[0] <= high:
+                    found.append((amount[part].sum(), (part[0] + part[-1]) / 2, wide == 3))
+        return found
 
     @staticmethod
     def spike(f):

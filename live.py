@@ -18,8 +18,10 @@ import os
 import itertools
 import multiprocessing as mp
 import sys
+import threading
 import time
 import queue
+from collections import deque
 from multiprocessing import shared_memory
 from pathlib import Path
 
@@ -935,6 +937,14 @@ class Cut:
         return size > 3e5 and (e * old).sum() < 0.45 * size
 
 
+def develop(folder, attempt, film):
+    """Writes the pictures before a crash to files."""
+    Path(folder).mkdir(parents=True, exist_ok=True)
+    for x, picture in film:
+        cv2.imwrite(f"{folder}/{attempt:03}_{x:07.0f}.jpg", picture)
+        time.sleep(0.003)
+
+
 def main():
     from turn import Turn, search, upright
     from play import Eyes, H, Keys, Stop, TITLE, W, check as watch
@@ -947,6 +957,7 @@ def main():
     a.add_argument("--pretend", type=int, default=0, help="play this level in pretend.py instead of the real game")
     a.add_argument("--seed", type=int, default=0, help="for --pretend: other colours and other luck")
     a.add_argument("--keep", default="", help="file that keeps what it learned about this level between sessions")
+    a.add_argument("--film", default="", help="folder for the pictures of the last two seconds before every crash")
     a = a.parse_args()
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
     ctypes.windll.winmm.timeBeginPeriod(1)
@@ -982,7 +993,7 @@ def main():
         eyes, keys = Sight(*win32gui.ClientToScreen(win, (0, 0))), Keys()
     eyes.start()
     done, begin, tries = [], time.perf_counter(), 0
-    trail, ends = [], []
+    trail, ends, film = [], [], deque(maxlen=120)
     try:
         while n[READY] + n[READY2] < 2:
             check()
@@ -1034,8 +1045,12 @@ def main():
             flips, turning = turn.flips, not dead and turn.see(t, spot)
             if turning:
                 row = spot[1] if spot else None
+            if turn.flips != flips:
                 scroll = Scroll()
-            stopped = None if dead or turning else scroll.see(t, frame[::4, ::4, :3].copy())
+            stopped = None if dead else scroll.see(t, frame[::4, ::4, :3].copy())
+            # the pieces after a crash can look like a player that slides to the other side, but the picture stands still
+            if turning and stopped and t - stopped < 0.2:
+                stopped = None
             if moved < 0.02:
                 froze = froze or t
             if dead:
@@ -1074,6 +1089,8 @@ def main():
                     half = upright(half, spot[0]) if spot else None
                     if half is None and row is not None:
                         half = np.zeros((360, 640, 3), np.uint8)        # only the player's row can be used
+                if a.film and len(trail) % 2:
+                    film.append((x, cv2.resize(frame[..., :3], (640, 360), interpolation=cv2.INTER_AREA)))
                 if half is not None:
                     n[TIME], n[ROW] = t, np.nan if row is None else row
                     sh.pic[(int(n[SEQ]) + 1) % 2] = half
@@ -1085,14 +1102,16 @@ def main():
                         good = min(good, (stopped - n[ZERO]) * SPEED)
                     ends.append((round(good), round(x), bool(stopped)))
                     keys.set(False)
-                    dead, quiet, turn = True, t, Turn(eyes)
+                    dead, quiet, turn, eyes.small = True, t, Turn(eyes), False
                     n[DEATH], n[ALIVE] = good, 0
                     done.append(good)
                     print(f"attempt {tries}: reached {good:.0f}", flush=True)
+                    if a.film:
+                        threading.Thread(target=develop, args=(a.film, tries, list(film)), daemon=True).start()
                 else:
                     i = min(max(int(((time.perf_counter() - n[ZERO]) * HZ - SPREAD + LAG) / FRAME), 0), FRAMES - 1)
                     w = sh.want[i].copy()
-                    helm.small = w[4] > 1
+                    helm.small = eyes.small = w[4] > 1
                     if w[4] and w[2] == SHIP and (row is not None or helm.t):
                         if row is not None:
                             helm.see(t, (n[S_FLOOR] - row) / PX, float(w[1]), w[3])
