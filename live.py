@@ -596,6 +596,7 @@ def planner(name, seed, log, memory, crashes, found):
     n[READY2] = 1
     body, ways, route, used, weak, back = None, None, 0.0, 0, False, None
     before, many = exp, MANY
+    duds, fails = 0, 0                  # early crashes on calculated routes, and on the route that worked, since the last progress
     again, anew = [], None              # crashes long before the furthest place, and from where to plan anew because of them
     if far:
         crashes.put((copy.deepcopy(exp), whole, best.copy(), far, 0))
@@ -625,7 +626,11 @@ def planner(name, seed, log, memory, crashes, found):
                         exp.add(path, sure)     # only real sightings: a line between them could cut a corner
                     exp.tame(level.part(0, max(x, far) + 330).boxes())
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
-                    if weak:                    # twice at the same place: do not repeat it there, and begin earlier every time
+                    if weak and ways is not None:       # the calculated route was no good: that says nothing about the one that worked
+                        duds += 1
+                    elif weak:
+                        fails += 1
+                    if weak and ways is None:   # twice at the same place: do not repeat it there, and begin earlier every time
                         again.append(x)
                         same_place = [v for v in again if abs(v - x) < 100]
                         if len(same_place) > 1:
@@ -633,7 +638,7 @@ def planner(name, seed, log, memory, crashes, found):
                             for p in exp.rethink(level.part(0, x + 530).boxes(), x):
                                 print(f"no longer believes in the {'portal' if p[0] == PORTAL else 'pad'} at {p[1]:.0f}", file=out, flush=True)
                     if x > far + 20:
-                        again, anew = [], None
+                        again, anew, duds, fails = [], None, 0, 0
                     if x > far + 20:
                         far, stuck, redo, best, flown, whole, back = x, 0, 0.0, sh.press.copy(), body.flown(x - 20, sh.want), body.whole, None
                     else:
@@ -642,7 +647,7 @@ def planner(name, seed, log, memory, crashes, found):
                         redo = max(redo, far - x + 300) if x < start else redo
                     # by the time it saw the danger it was too late: the jump before that has to change
                     early = min(far - trap + 150, 900.0) if trap and x > far - 60 else 0.0
-                    print(f"died at {x:.0f}, height {last_y:.0f}; furthest {far:.0f}, tries there {stuck}; "
+                    print(f"died at {x:.0f}, height {last_y:.0f}; furthest {far:.0f}, tries there {stuck}{', on a calculated route' if ways is not None else ''}; "
                           f"route to {route:.0f}, planning from {start:.0f}, left the route at {left}, rejoined {rejoined} times, warned {saved} times, height put right at {[round(v) for v in lifted]}; "
                           f"no way out since {trap and round(trap)}, typical miss {np.median(misses):.1f}, plans {plans}, late {late} of which {saves} used, {np.mean(ms or [0]):.0f} ms, caution {exp.most}"
                           + ("; late ones: picture {:.0f} ms old, map {:.0f} ms, plan {:.0f} ms".format(*np.median(slow, 0)[1:]) if slow else ""), file=out, flush=True)
@@ -654,7 +659,7 @@ def planner(name, seed, log, memory, crashes, found):
                 if new_far == far:
                     exp.most, exp.hard, back = most, far - HARD, way
             # repeating what worked is the most reliable; when that stays stuck, try a whole new route
-            if (weak or stuck % 3 == 2 or n[D_GOOD]) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries \
+            if (weak or stuck % 3 == 2 or n[D_GOOD]) and duds <= fails and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries \
                     and n[D_END] > far - 50:
                 used, route = n[D_NEW], n[D_END]        # a new careful route is ready
                 sh.press[:], ways = sh.dream, sh.dwant.copy()
