@@ -17,10 +17,10 @@ KEEP = 300          # routes compared at once: more is safer but slower
 EVERY = 8           # frames played before deciding again (8 frames = 133 ms)
 
 
-def decide(boxes, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
+def decide(boxes, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0), dark=None):
     """Buttons for the coming frames, from the boxes seen so far (sorted by left side)."""
     seen = boxes[:np.searchsorted(boxes[:, 1], x + ahead)]
-    return plan(seen, x + ahead, start=state.copy(), x=x, keep=keep, old=old)[0]
+    return plan(seen, x + ahead, start=state.copy(), x=x, keep=keep, old=old, dark=dark)[0]
 
 
 def roomy(boxes, margin, ship=False):
@@ -47,19 +47,20 @@ def roomy(boxes, margin, ship=False):
     return out[np.argsort(out[:, 1], kind="stable")]
 
 
-def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0)):
+def decide_seen(boxes, sure, x, state, ahead=AHEAD, keep=KEEP, old=(0, 0), dark=None):
     """Like decide, but if everything ahead looks blocked, ignores what might be a mistake.
 
     sure = the map without what might be a mistake, or a function that makes it.
+    dark = how low and how high every column of the level was ever seen, see plan().
     """
     if state[MODE] == SHIP:
         for room in ROOM:
-            presses = decide(roomy(boxes, room, True), x, state, ahead, keep // 2, old)
+            presses = decide(roomy(boxes, room, True), x, state, ahead, keep // 2, old, dark)
             if len(presses) * FRAME * SPEED / HZ >= ahead - 10:
                 return presses
-    presses = decide(boxes, x, state, ahead, keep, old)
+    presses = decide(boxes, x, state, ahead, keep, old, dark)
     if len(presses) * FRAME * SPEED / HZ < ahead - 10:
-        other = decide(sure() if callable(sure) else sure, x, state, ahead, keep, old)
+        other = decide(sure() if callable(sure) else sure, x, state, ahead, keep, old, dark)
         if len(other) > len(presses):
             return other
     return presses

@@ -747,7 +747,7 @@ def planner(name, seed, log, memory, crashes, found):
         if view < 60:
             late += 1
             continue
-        presses = decide_seen(boxes, lambda: known_boxes(True), x1, ahead, view, keep, old)
+        presses = decide_seen(boxes, lambda: known_boxes(True), x1, ahead, view, keep, old, window.range(x + wide))
         if not len(presses):                # no way: hope that what worked before still works
             if crash:
                 continue

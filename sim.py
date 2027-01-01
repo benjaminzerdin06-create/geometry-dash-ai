@@ -20,6 +20,7 @@ CELL = 30.0
 LATE = 10                       # steps a press may be late without failing
 FRAGILE = 400.0                 # cost of a spot where a small timing error is deadly
 MIDDLE = 1.0                    # how much ships and UFOs keep to the middle when nothing else matters
+DARK = 10.0                     # what every frame costs where the level was never seen
 SLIDE = 15.0                    # how close to danger a ship counts as that slides along something
 WOBBLE = 4.0                    # how far off the ship may be when it turns back into a cube
 EDGE = 22                       # steps the cube should be able to stay where it lands
@@ -359,8 +360,8 @@ def extremes(y, v):
     return np.unique(np.concatenate(out))
 
 
-def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=(0, 0), wary=None):
-    """old: the last two buttons before the start. wary: for every column how much risks count there. Best button for every frame until end. Returns (presses, furthest x, reached end)."""
+def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=(0, 0), wary=None, dark=None):
+    """old: the last two buttons before the start. wary: for every column how much risks count there. dark: for every column how low and how high it was ever seen. Best button for every frame until end. Returns (presses, furthest x, reached end)."""
     lo, hi = index(boxes, end, x)
     roof = roofs(boxes, x, end)
     states = np.repeat((start_state() if start is None else start)[None], 3, 0)[None].copy()
@@ -372,6 +373,9 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=
                                             1.0 if wary is None else wary[int(x // CELL)], roof[int(x // CELL)])
         if not len(trio):
             break
+        if dark is not None:            # nobody knows what is there, and it is often spikes
+            low, high = dark[min(int(x // CELL), len(dark) - 1)]
+            score = score + DARK * ((trio[:, 1, Y] - 15 < low) | (trio[:, 1, Y] + 15 > high))
         order = np.argsort(score, kind="stable")
         trio, past, score, parent = trio[order], past[order], score[order], parent[order]
         new = trio[:, 1]

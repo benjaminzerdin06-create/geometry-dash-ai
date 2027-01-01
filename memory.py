@@ -100,6 +100,21 @@ class Map:
         np.add.at(self.seen, (r, c), 1)
         return *grid, off
 
+    def range(self, end, wide=30.0):
+        """How low and how high every column of the level, wide units each, was ever seen until end."""
+        out = np.tile([-1e9, 1e9], (int(end // wide) + 2, 1))       # nothing is said about what is further ahead
+        rows, cols = self.seen.any(1).nonzero()[0], int(wide // CELL)
+        first = int(np.ceil(self.begin / wide))
+        part = self.seen[:rows.max() + 1 if len(rows) else 1] > 0
+        at = int(round((first * wide - self.begin) / CELL))
+        n = min((part.shape[1] - at) // cols, len(out) - first)
+        if n > 0:
+            part = part[:, at:at + n * cols].reshape(len(part), n, cols).any(2)
+            some = part.any(0)
+            low, high = part.argmax(0) * CELL, (len(part) - part[::-1].argmax(0)) * CELL
+            out[first:first + n][some] = np.column_stack([np.where(low <= CELL, -1e9, low), high])[some]
+        return out
+
     def labels(self):
         """The label from see.NAMES for every square."""
         lab = self.sum.argmax(2)
