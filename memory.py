@@ -158,7 +158,8 @@ class Map:
             part = which[d:d + hh, l:l + ww] == j
             if part.mean() > 0.7:               # one plain box, without its rough edges
                 rs, cs = np.nonzero(part.mean(1) > 0.5)[0], np.nonzero(part.mean(0) > 0.5)[0]
-                rows.append([SOLID, *[v * CELL for v in (l + cs[0], d + rs[0], l + cs[-1] + 1, d + rs[-1] + 1)], 0, 0])
+                a, b = tile(l + cs[0], l + cs[-1] + 1, n) if len(rs) <= 4 else (l + cs[0], l + cs[-1] + 1)
+                rows.append([SOLID, *[v * CELL for v in (a, d + rs[0], b, d + rs[-1] + 1)], 0, 0])
                 continue
             for r in range(0 if sure else hh):
                 for u, e in runs(part[r]):
@@ -253,6 +254,15 @@ class Map:
         out = np.array(rows, np.float64).reshape(-1, 7)
         out[:, [1, 3]] += self.begin
         return out
+
+
+def tile(a, b, n):
+    """A thin platform from a to b looks shorter than it is. Gives it its whole tiles, n squares each.
+
+    Only when it lies inside them with the missing part on one or both sides: one off the grid stays.
+    """
+    l, r = a // n * n, -(-b // n) * n
+    return (l, r) if b - a >= n // 2 and (r - l) - (b - a) <= (n // 2 if r - l == n else 2) else (a, b)
 
 
 def faint(some, share, lab):
