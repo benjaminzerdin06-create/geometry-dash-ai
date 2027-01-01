@@ -49,6 +49,7 @@ SIGHT = 318                     # units ahead that a picture shows clearly
 TURNS = 4                       # times that it looks for a sturdier route after every attempt
 KNOWN = 600                     # units ahead that it plans where the level is known already
 MANY = 400                      # routes that it compares there
+AWAY = 2.0                      # seconds that it goes on by the plan alone when the player is above or below the picture
 LOOK = 350                      # units that it looks ahead for a crash while repeating what worked
 SLIP = 0.04                     # units that the position is corrected at most, every 22 units
 ROW1 = 483 if BEGIN[0] == CUBE else {2: 628}.get(int(BEGIN[0]), 697.5) - BEGIN[3] * PX     # the player's row when an attempt starts
@@ -130,7 +131,11 @@ def seer(name, eyes):
         if not pic.any():                       # the picture turns around: the camera moves on meanwhile
             n[S_FLOOR] = cam.coast(x, row, planned(sh.want, x))
             continue
-        floor = cam.see(pic, x, row, planned(sh.want, x))
+        high = planned(sh.want, x)
+        if np.isnan(row) and not np.isnan(high):    # faster than the camera: where the plan says, if that is out of sight
+            at = cam.ahead(x) - high * PX
+            row = at if not 10 < at < 710 else row
+        floor = cam.see(pic, x, row, high)
         n[S_TIME], n[S_FLOOR], n[S_ROW], n[S_SEQ] = t, floor, row, seq
         # physics knows the height better than the picture while the player stands somewhere
         if n[FIX]:
@@ -1156,7 +1161,9 @@ def main():
                     n[SEQ] += 1
                 if turn.flips != flips:
                     print(f"attempt {tries}: the picture turned over at {x:.0f}", flush=True)
-                if (stopped and t - start_at > 0.4) or t - seen_at > 0.45:
+                w = sh.want[min(max(int(x / SPEED * HZ) // FRAME, 0), FRAMES - 1)]
+                away = w[4] and not 10 < n[S_FLOOR] - w[0] * PX < 710   # it should be out of sight now
+                if (stopped and t - start_at > 0.4) or t - seen_at > (AWAY if away else 0.45):
                     if stopped:
                         good = min(good, (stopped - n[ZERO]) * SPEED)
                     good = stopped_at(views, good)

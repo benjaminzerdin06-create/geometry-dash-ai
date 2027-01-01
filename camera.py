@@ -24,6 +24,7 @@ SCENE = 0.1                     # how fast the background moves, compared with t
 UNSURE, CLEAR = 0.55, 0.9       # a comparison that fits worse is done again without the background; the second
                                 # is for a camera that seems to stand still, because the background always does
 THICK = 4                       # half-size rows that the line of a floor can be thick
+FAST = 30                       # rows between compared pictures; when it should move further, it only looks near there
 DRAG, LIMIT = 0.006, 0.15       # how much the camera's own rule counts when unsure, per half-size row and at most
 
 
@@ -85,6 +86,7 @@ class Camera:
         self.rule = (FIRST, None)    # the floor's row by the camera's own rule, and where that was
         self.way = 0.0              # how far the floor moved by that rule since the older picture
         self.last = None            # where the last picture was, and the player's row in it
+        self.fast = False           # the camera should be moving fast
         self.gap = False            # the last pictures showed nothing because the picture turned around
         self.stood = None           # since where the player stands still at the bottom of the screen
         self.blind = False          # nothing to see: the height comes from the planned jump
@@ -106,7 +108,8 @@ class Camera:
         else:
             self.follow(x, me[0])
         ruled = max(self.base + self.way, REST) - self.base
-        if self.gap and self.old is not None:   # it may have moved far: compare around where it should be
+        self.fast = abs(ruled) > FAST
+        if (self.gap or self.fast) and self.old is not None:    # it may have moved far: compare around where it should be
             down = int(round(ruled / 2))
             old = np.roll(self.old[0], down, 0)
             if down > 0:
@@ -178,7 +181,10 @@ class Camera:
         then = np.pad(old[:, cols + dx], ((MOST - EDGE,) * 2, (0, 0)))
         score = cv2.matchTemplate(then, new[EDGE:-EDGE, cols], cv2.TM_CCORR_NORMED)[:, 0]
         lag = np.arange(len(score)) - MOST
-        return score - np.minimum(DRAG * np.abs(lag + ruled / 2), LIMIT), lag       # background moves too, a little
+        score = score - np.minimum(DRAG * np.abs(lag + ruled / 2), LIMIT)           # background moves too, a little
+        if self.fast:
+            score[np.abs(lag) > FAST * 0.7] = -1        # further away is only the background
+        return score, lag
 
     def coast(self, x, row=None, height=None):
         """Instead of see() while the picture turns around and shows nothing: only the camera's rule is left."""
@@ -188,6 +194,13 @@ class Camera:
         self.floor, self.gap = max(self.base + self.way, REST), True
         self.rule = (self.floor, x)
         return self.floor
+
+    def ahead(self, x):
+        """The floor's row at x, by the camera's own rule, if the player went on as in the last picture."""
+        if self.last is None or x <= self.last[0]:
+            return max(self.base + self.way, REST)
+        push = max(TOP - self.last[1], 0) - max(self.last[1] - BOTTOM, 0)
+        return max(self.base + self.way + push * (1 - (1 - 1 / SLOW) ** ((x - self.last[0]) / 5.19)), REST)
 
     def follow(self, x, row):
         """Moves on to x by the camera's own rule."""
