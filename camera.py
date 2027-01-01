@@ -23,6 +23,7 @@ HARD = 150                      # weaker edges can be the background, which hard
 SCENE = 0.1                     # how fast the background moves, compared with the level
 UNSURE, CLEAR = 0.55, 0.9       # a comparison that fits worse is done again without the background; the second
                                 # is for a camera that seems to stand still, because the background always does
+THICK = 4                       # half-size rows that the line of a floor can be thick
 DRAG, LIMIT = 0.006, 0.15       # how much the camera's own rule counts when unsure, per half-size row and at most
 
 
@@ -200,7 +201,11 @@ class Camera:
 
     def correct(self, half, soft):
         bright = (half[:, 150:490:3, :3].min(2) > 185).mean(1)
-        rows = 2 * np.nonzero(bright > 0.42)[0] + 1.0
+        line = bright > 0.42
+        for a, b in zip(*np.nonzero(np.diff(np.r_[0, line, 0]))[0].reshape(-1, 2).T):
+            if b - a > THICK:
+                line[a:b] = False   # white scenery, not a line
+        rows = 2 * np.nonzero(line)[0] + 1.0
         # the ground itself: a line at the resting place with nothing drawn below it
         ground = np.abs(rows - REST) < 4
         below = soft[264:, 150:490]

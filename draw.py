@@ -6,10 +6,12 @@ The real game shows about one level a minute and every spot has to be labelled a
 level is drawn from its file with the pictures in your own copy of the game, from any place and
 in random colours, and the labels are known exactly. The game's files are only read.
 """
+import json
 import argparse
 import re
 from concurrent.futures import ProcessPoolExecutor
 from functools import lru_cache
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -250,6 +252,19 @@ def tinted(picture, ink):
     return cv2.multiply(picture, (*map(float, ink), 0.0))
 
 
+@lru_cache(None)
+def parts(kind, path=Path(__file__).parent / "data" / "objects.json"):
+    """The other pictures that a block or spike is made of: those behind its own and those in front.
+
+    Each is a name, how far it is turned, and whether it is black.
+    """
+    d = json.loads(path.read_text(encoding="utf8")).get(str(kind), {}) if path.exists() else {}
+    if kind not in OBJECTS or OBJECTS[kind][0] not in (SOLID, HAZARD) or LOOKS.get(kind) != d.get("frame", "")[:-8] and d.get("frame") != "none":
+        return [], []               # its own picture already shows all of it
+    out = [(c["frame"][:-4], int(c.get("rot", 0)), c.get("tint") == 0, c.get("z", 1) < 0) for c in d.get("children", []) if c["frame"][:-4] in sprites()]
+    return [q[:3] for q in out if q[3]], [q[:3] for q in out if not q[3]]
+
+
 class Scene:
     """A level that can be drawn from any place."""
 
@@ -259,7 +274,7 @@ class Scene:
         moves = first_moves(objects)
         for o in objects:
             kind = int(o["1"])
-            if kind not in LOOKS or LOOKS[kind] + "_001" not in sprites() and LOOKS[kind] + "_front_001" not in sprites():
+            if kind not in LOOKS or not any(parts(kind)) and LOOKS[kind] + "_001" not in sprites() and LOOKS[kind] + "_front_001" not in sprites():
                 continue
             x, y, wide, tall = placed(o, moves)
             items.append((x, y, kind, o.get("4") == "1", o.get("5") == "1", round(float(o.get("6", 0))) % 360,
@@ -329,12 +344,21 @@ class Scene:
             if kind == 40:                              # its dark inside is a picture of its own
                 p, dx, dy = stamp(name + "_color_001", fx, fy, turn, big)
                 paste(canvas, p, c + dx, r + dy, np.zeros(3, np.float32), fade)
-            p, dx, dy = stamp(name + "_001", fx, fy, turn, big)
+            own = None if label >= PORTAL or kind == 142 else (tint if kind not in BEHIND or kind in (5, 73, 94) else shade * 1.6)
+            behind, front = parts(kind)
+            for part, more_turn, black in behind:
+                p, dx, dy = stamp(part, fx, fy, (turn + (-more_turn if fx != fy else more_turn)) % 360, big)
+                paste(canvas, p, c + dx, r + dy, np.zeros(3, np.float32) if black else own, fade)
+            if name + "_001" in sprites():
+                p, dx, dy = stamp(name + "_001", fx, fy, turn, big)
             if kind in (9, 61):                         # the spiky floor is drawn in black
                 paste(canvas, p, c + dx, r + dy, floor_ink, fade)
                 continue
-            own = None if label >= PORTAL or kind == 142 else (tint if kind not in BEHIND or kind in (5, 73, 94) else shade * 1.6)
-            paste(canvas, p, c + dx, r + dy, own, fade)
+            if name + "_001" in sprites():
+                paste(canvas, p, c + dx, r + dy, own, fade)
+            for part, more_turn, black in front:
+                q, dx, dy = stamp(part, fx, fy, (turn + (-more_turn if fx != fy else more_turn)) % 360, big)
+                paste(canvas, q, c + dx, r + dy, np.zeros(3, np.float32) if black else own, fade)
             if label == ORB and busy:
                 n = dust.integers(4, 14)
                 far, a = dust.uniform(9, 26, n), dust.uniform(0, 2 * np.pi, n)
