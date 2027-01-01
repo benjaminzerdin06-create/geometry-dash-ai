@@ -15,6 +15,7 @@ from multiprocessing import shared_memory
 import cv2
 import numpy as np
 
+from camera import FIRST
 from turn import ME
 from sim import CUBE, BALL, FLOOR, HZ, MODE, SMALL, SPEED, Y, index, start_state, step
 
@@ -31,7 +32,7 @@ class Camera:
     """Where the floor is on the screen, 60 times a second."""
 
     def __init__(self):
-        self.floor = REST
+        self.floor = FIRST
 
     def move(self, s):
         if s[MODE] == CUBE:

@@ -35,7 +35,7 @@ from look import ROOM, decide_seen, roomy
 from levels import PAD, PORTAL, SOLID
 from memory import CELL, HIGH, Map
 from see import NAMES
-from sim import (BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, SHIP, SMALL, SPEED, SPREAD, UFO, USED, WAVE, VY, Y, doom, glide, index,
+from sim import (BEGIN, BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, SHIP, SMALL, SPEED, SPREAD, UFO, USED, WAVE, VY, Y, doom, glide, index,
                  chase, plan, retrace, start_state, steer, step, sturdiness, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
@@ -51,6 +51,7 @@ KNOWN = 600                     # units ahead that it plans where the level is k
 MANY = 400                      # routes that it compares there
 LOOK = 350                      # units that it looks ahead for a crash while repeating what worked
 SLIP = 0.04                     # units that the position is corrected at most, every 22 units
+ROW1 = 483 if BEGIN[0] == CUBE else {2: 628}.get(int(BEGIN[0]), 697.5) - BEGIN[3] * PX     # the player's row when an attempt starts
 START = -0.5                    # units travelled when a new attempt first shows on the screen
 
 # numbers shared by the three programs
@@ -722,7 +723,7 @@ def planner(name, seed, log, memory, crashes, found):
         lo, hi = index(boxes, x + wide, min(x, body.x))
         y = (floor - row) / PX
         s = body.s
-        if s[MODE] != CUBE and s[FLOOR] == 0 and body.k == 0:
+        if s[MODE] != CUBE and s[FLOOR] == 0 and body.k == 0 and BEGIN[0] == CUBE:
             s[MODE] = CUBE
         body.known = int((time.perf_counter() - n[ZERO]) * HZ) + LAG
         miss = body.watch(k, y, sh.press, boxes, lo, hi, exp)
@@ -1119,7 +1120,7 @@ def main():
                     froze = None
                 if start and t - start > 0.3:
                     start = None
-                if start and row is not None and abs(row - 483) < 5:
+                if start and row is not None and abs(row - ROW1) < (5 if BEGIN[0] == CUBE else 14):
                     tries += 1
                     if tries > a.attempts:
                         break

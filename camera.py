@@ -6,7 +6,10 @@ whenever it sees the bright line of the floor or a ceiling, which sit on the 30-
 import cv2
 import numpy as np
 
+from sim import BEGIN
+
 REST = 514.7                    # the floor's row (720p) at the start of every level
+FIRST = {0: REST, 2: 628}.get(int(BEGIN[0]), 697.5)     # where it is in a level that does not begin as a cube
 TILE = 67.5                     # rows per 30 units
 STEP = 24                       # units between compared pictures
 A, B = 60, 620                  # columns compared, in the half-size picture
@@ -73,12 +76,12 @@ class Camera:
     """Compares with a picture some way back: tiny errors between neighbouring pictures would add up."""
 
     def __init__(self):
-        self.floor = self.base = REST       # base: the floor's row in the older picture
+        self.floor = self.base = FIRST      # base: the floor's row in the older picture
         self.old = None
         self.ground = 0             # pictures in a row that showed the ground
         self.wrong = []             # how far off recent lines were
         self.me = None              # the player's row and height in the older picture
-        self.rule = (REST, None)    # the floor's row by the camera's own rule, and where that was
+        self.rule = (FIRST, None)    # the floor's row by the camera's own rule, and where that was
         self.way = 0.0              # how far the floor moved by that rule since the older picture
         self.last = None            # where the last picture was, and the player's row in it
         self.gap = False            # the last pictures showed nothing because the picture turned around
@@ -163,7 +166,7 @@ class Camera:
             self.stood = None
         elif self.stood is None or x < self.stood:
             self.stood = x
-        elif x - self.stood > 47 and abs(self.floor - REST) > 25:
+        elif x - self.stood > 47 and FIRST == REST and abs(self.floor - REST) > 25:
             self.floor = self.base = REST
             self.old, self.me, self.blind, self.wrong = (new, x), me, False, []
         self.rule = (follow if self.blind else self.floor, x)

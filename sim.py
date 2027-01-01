@@ -4,12 +4,20 @@ The simulator runs 240 steps a second. The planner may change the button every
 FRAME steps, keeps every distinct state it can reach, and picks the route that
 stays furthest from danger.
 """
+import os
+
+# How the level begins, for levels that do not start as a cube at normal speed: mode, small, units a second, height.
+# Has to be known before the compiled functions load: they are kept on disk, separately for every beginning.
+BEGIN = [float(v) for v in os.environ.get("GD_BEGIN", "0,0,311.58,15").split(",")]
+if BEGIN != [0, 0, 311.58, 15]:
+    os.environ["NUMBA_CACHE_DIR"] = os.path.join(os.path.dirname(os.path.abspath(__file__)), "__pycache__", "begin_" + "_".join(f"{v:.0f}" for v in BEGIN))
+
 import numpy as np
 from numba import njit
 
 HZ = 240
 FRAME = 4
-SPEED = 311.58                  # units a second at normal speed
+SPEED = BEGIN[2]                # units a second; 311.58 is normal speed
 K = 54.0 / HZ                   # the game's own time unit, per step
 GRAVITY, JUMP = 0.958199, 11.180032
 CUBE, SHIP, BALL, UFO, WAVE = 0, 1, 2, 3, 4
@@ -17,6 +25,8 @@ CLIMB = SPEED / HZ / K          # the wave goes up or down as fast as it goes fo
 # state columns
 Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL = range(13)
 NS = 13
+MODE1, SMALL1, Y1 = int(BEGIN[0]), BEGIN[1], BEGIN[3]
+GROUND1, CEIL1 = (1.0, 1e9) if MODE1 == CUBE else (0.0, 240.0 if MODE1 == BALL else 300.0)
 CELL = 30.0
 LATE = 10                       # steps a press may be late without failing
 FRAGILE = 400.0                 # cost of a spot where a small timing error is deadly
@@ -31,7 +41,8 @@ SKY = 30.0                      # cost of a frame of falling up past everything 
 
 def start_state():
     s = np.zeros(NS)
-    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = 15, 1, 1e9, -1, 99
+    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = Y1, GROUND1, CEIL1, -1, 99
+    s[MODE], s[SMALL] = MODE1, SMALL1
     return s
 
 
@@ -518,7 +529,8 @@ def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
     """Plays a plan with every button change moved by its own shift. Ship sections
     are steered using late, noisy height readings. Returns the x reached."""
     s = np.zeros(NS)
-    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = 15, 1, 1e9, -1, 99
+    s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = Y1, GROUND1, CEIL1, -1, 99
+    s[MODE], s[SMALL] = MODE1, SMALL1
     x, now, change = 0.0, 0, 0
     n = len(presses) * FRAME
     ys, vs = np.zeros(n + 1), np.zeros(n + 1)
