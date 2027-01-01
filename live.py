@@ -35,7 +35,7 @@ from look import ROOM, decide_seen, roomy
 from levels import PAD, PORTAL, SOLID
 from memory import CELL, HIGH, Map
 from see import NAMES
-from sim import (BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, SHIP, SMALL, SPEED, SPREAD, UFO, USED, VY, Y, doom, glide, index,
+from sim import (BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, SHIP, SMALL, SPEED, SPREAD, UFO, USED, WAVE, VY, Y, doom, glide, index,
                  chase, plan, retrace, start_state, steer, step, sturdiness, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
@@ -213,7 +213,7 @@ class Body:
         Returns x, height, speed of the throw and if it fell onto the pad, or None if no throw
         explains it. Pads lie on blocks, so a throw from a block's height is more likely.
         """
-        if self.s[MODE] in (SHIP, UFO):
+        if self.s[MODE] in (SHIP, UFO, WAVE):
             return None
         ks, by, ys = np.array(self.guess).T
         half, less = (9, 0.8) if self.s[SMALL] else (15, 1.0)
@@ -268,11 +268,11 @@ class Body:
             now = min(now, chase(ks, ys, s[FLIP], s[SMALL]))
         if now < 4:
             return False
-        for mode, flip, small in itertools.product((CUBE, SHIP, BALL, UFO), (0.0, 1.0), (0.0, 1.0)):
+        for mode, flip, small in itertools.product((CUBE, SHIP, BALL, UFO, WAVE), (0.0, 1.0), (0.0, 1.0)):
             if (mode, flip, small) == (s[MODE], s[FLIP], s[SMALL]) or ship and mode == SHIP and flip == s[FLIP]:
                 continue
             off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small)
-            off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode in (BALL, UFO)) + 0.5 * (small != s[SMALL])     # the usual things first
+            off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode in (BALL, UFO, WAVE)) + 0.5 * (small != s[SMALL])     # the usual things first
             if off < best[0] and (end[MODE], end[FLIP], end[SMALL]) == (mode, flip, small):
                 best = off, end
         if best[1] is None or now < 3 * best[0]:
@@ -351,6 +351,10 @@ class Body:
             s[Y] += 0.5 * miss
             s[VY] += 0.12 * miss
             return miss
+        if s[MODE] == WAVE and abs(miss) < 30:  # its speed is always known, so only the height can be off
+            s[Y] += 0.4 * miss
+            self.odd = 0 if abs(miss) < 7 else self.odd + 1
+            return miss
         if abs(miss) < 7:
             self.odd = 0
             if not s[GROUND]:
@@ -362,7 +366,7 @@ class Body:
             up = -1 if s[FLIP] else 1
             # gravity bends the path, so take that out before looking at its slope
             ago = ks[-1] - ks
-            bend = up * {CUBE: 1.0, BALL: 0.6, UFO: 0.5}[int(s[MODE])] * GRAVITY * K * K * ago * (ago - 1) / 2
+            bend = up * {CUBE: 1.0, BALL: 0.6, UFO: 0.5, WAVE: 0.0}[int(s[MODE])] * GRAVITY * K * K * ago * (ago - 1) / 2
             speed = np.polyfit(-ago, ys + bend, 1)[0] / K
             pressed = any(press[max(q - SPREAD, 0) // FRAME] for q in range(k - 40, k))
             if speed * up > 5 and not pressed and s[VY] * up < 5:
