@@ -11,13 +11,14 @@ SURE = 0.95                     # share of a column that must be solid to move a
 LIFTS = np.arange(-15, 16)      # squares that the height may be wrong when it is compared with the map
 EDGES = ((COLS[:-1] + COLS[1:] + 1) / 2 - PLAYER) / UNIT       # the lines between spots, in units from the player
 OF = {kind: [k for k, v in KINDS.items() if v[0] == kind] for kind in (HAZARD, PORTAL, PAD, ORB)}      # the labels of every kind
-GROUPS = [[k for k in OF[PORTAL] if KINDS[k][1] // 10 == g] for g in range(3)]          # portals: way of moving, gravity, size
+SPEEDY = min(k for k in OF[PORTAL] if KINDS[k][1] >= 30)    # the first label of those
+GROUPS = [[k for k in OF[PORTAL] if KINDS[k][1] // 10 == g] for g in range(4)]          # portals: way of moving, gravity, size, speed
 R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
 
 def gate(left, cx, cy, action, wide, high):
     """The box of a portal around cx, cy that covers wide x high squares on the map."""
-    w, h = ((34, 86), (25, 75), (31, 90))[int(action) // 10]    # way of moving, gravity, size
+    w, h = ((34, 86), (25, 75), (31, 90))[int(action) // 10] if action < 30 else ((35, 44), (33, 56), (51, 56), (65, 56), (69, 56))[int(action) - 30]  # way of moving, gravity, size; speed
     if wide > high:                                     # it lies on its side
         w, h = h, w
         if wide * CELL < w - 10:                        # its right part is not in view yet
@@ -30,6 +31,8 @@ def gate(left, cx, cy, action, wide, high):
 
 class Map:
     begin = 0                   # where this map starts, in units
+    speedy = False
+    clock = None                # the speed changes of the level: then everything outside counts in time units, see speed.py
 
     def __init__(self, length, store=None):
         """store: arrays to use, when several programs share one map."""
@@ -40,10 +43,19 @@ class Map:
 
     def part(self, begin, end):
         """Only the stretch from begin to end, which is much faster to turn into hitboxes."""
+        if self.clock:
+            begin, end = self.clock.look().to_x(begin), self.clock.to_x(end)
         a, b = max(int(begin // 30) * 30 // CELL, 0), int(end // CELL) + 1
         small = Map(0, (self.sum[:, a:b], self.seen[:, a:b]))
-        small.begin = a * CELL
+        small.begin, small.clock = a * CELL, self.clock
         return small
+
+    def near(self, begin, end):
+        """The boxes between two places, whatever the speed."""
+        clock, self.clock = self.clock, None
+        small = self.part(max(begin, 0), end)
+        self.clock = clock
+        return small.boxes()
 
     def lift(self, p, ux, uy):
         """How many units too low the height is, judged by what this map already knows about the place.
@@ -74,8 +86,8 @@ class Map:
             return 0
         return int(LIFTS[i]) * CELL
 
-    def add(self, net, picture, x, floor, turn=None):
-        """Adds what a picture shows. x = player's position, floor = the floor's row in 720p.
+    def add(self, net, picture, x, floor, turn=None, y=None):
+        """Adds what a picture shows. x = player's position, floor = the floor's row in 720p, y = its height.
 
         Returns where the sides of blocks are, see wave(), and how many units too low the height
         seems to be. A picture at the wrong height is not added.
@@ -83,7 +95,7 @@ class Map:
         ux = x + (C0 + 0.5 - PLAYER) / UNIT
         uy = (floor * H / 720 - R0 - 0.5) / UNIT
         grid, off = (0j, 0.0), 0
-        use = (uy > 0) & (uy < HIGH * CELL) & (ux > 0) & (abs(ux - x) > 25)   # not the player itself
+        use = (uy > 0) & (uy < HIGH * CELL) & (ux > 0) & ((abs(ux - x) > 25) | (abs(uy - (np.nan if y is None else y)) > 32))    # not the player itself
         if hasattr(net, "scan"):        # the big network on the graphics card sees the whole picture at once
             p = np.exp(net.scan(picture))
             grid = wave(p[:, 1].reshape(len(ROWS), -1), x)
@@ -99,12 +111,14 @@ class Map:
             p = np.exp(z)
         p = np.log(p / p.sum(1, keepdims=True) + 0.02)
         r, c = (uy[use] // CELL).astype(int), (ux[use] // CELL).astype(int)
+        self.speedy = bool((p[:, SPEEDY:].max() if len(p) else -9) > -0.5)      # is there something that changes the speed?
         np.add.at(self.sum, (r, c), p)
         np.add.at(self.seen, (r, c), 1)
         return *grid, off
 
     def range(self, end, wide=30.0):
         """How low and how high every column of the level, wide units each, was ever seen until end."""
+        last, end = end, self.clock.to_x(end) if self.clock else end
         out = np.tile([-1e9, 1e9], (int(end // wide) + 2, 1))       # nothing is said about what is further ahead
         rows, cols = self.seen.any(1).nonzero()[0], int(wide // CELL)
         first = int(np.ceil(self.begin / wide))
@@ -116,6 +130,9 @@ class Map:
             some = part.any(0)
             low, high = part.argmax(0) * CELL, (len(part) - part[::-1].argmax(0)) * CELL
             out[first:first + n][some] = np.column_stack([np.where(low <= CELL, -1e9, low), high])[some]
+        if self.clock and not self.clock.same:
+            at = self.clock.to_x((np.arange(int(last // wide) + 2) + 0.5) * wide)
+            out = out[np.minimum((at // wide).astype(int), len(out) - 1)]
         return out
 
     def labels(self):
@@ -130,7 +147,8 @@ class Map:
         high = min((used[-1] // 12 + 2) * 12, HIGH) if len(used) else 24
         low = Map(0, (self.sum[:high], self.seen[:high]))
         low.begin = self.begin
-        return low.hitboxes(sure, high)
+        out = low.hitboxes(sure, high)
+        return self.clock.boxes(out) if self.clock else out
 
     def hitboxes(self, sure, high):
         lab, rows = self.labels(), []

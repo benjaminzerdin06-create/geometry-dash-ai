@@ -23,8 +23,9 @@ GRAVITY, JUMP = 0.958199, 11.180032
 CUBE, SHIP, BALL, UFO, WAVE = 0, 1, 2, 3, 4
 CLIMB = SPEED / HZ / K          # the wave goes up or down as fast as it goes forward (small: twice that)
 # state columns
-Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL = range(13)
-NS = 13
+Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL, RATE = range(14)
+NS = 14
+SPEEDS = np.array([251.16, 311.58, 387.42, 468.0, 576.0])       # of the speed portals, units a second
 MODE1, SMALL1, Y1 = int(BEGIN[0]), BEGIN[1], BEGIN[3]
 GROUND1, CEIL1 = (1.0, 1e9) if MODE1 == CUBE else (0.0, 240.0 if MODE1 == BALL else 300.0)
 CELL = 30.0
@@ -42,7 +43,7 @@ SKY = 30.0                      # cost of a frame of falling up past everything 
 def start_state():
     s = np.zeros(NS)
     s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = Y1, GROUND1, CEIL1, -1, 99
-    s[MODE], s[SMALL] = MODE1, SMALL1
+    s[MODE], s[SMALL], s[RATE] = MODE1, SMALL1, 1.0
     return s
 
 
@@ -102,6 +103,7 @@ def step(s, x, press, boxes, lo, hi):
     if mode == WAVE:
         half = 3.0 if small else 5.0
     tap = mode == UFO and s[FRESH] > 0
+    rate = s[RATE]              # how much faster the level moves than at its start: x counts time, see speed.py
     v = s[VY] * up              # speed away from the ground
     if mode == CUBE:
         if s[GROUND] and press:
@@ -122,7 +124,7 @@ def step(s, x, press, boxes, lo, hi):
         else:
             v = max(v - GRAVITY * 0.6 * K, -15.0)
     elif mode == WAVE:
-        v = (CLIMB if press else -CLIMB) * (2.0 if small else 1.0)
+        v = (CLIMB if press else -CLIMB) * (2.0 if small else 1.0) * rate
     else:
         if tap:                 # a UFO hops wherever it is
             v = max(v, 6.8 if small else 7.0)
@@ -166,23 +168,24 @@ def step(s, x, press, boxes, lo, hi):
                     over = min(over, boxes[i, 2])
         gap = min(y - half - under, over - half - y)
         near = min(near, SLIDE if gap < 1 else max(gap, 0.5))
+    wide = half / rate
     for i in range(lo[c], hi[c]):
         l, b, r, t = boxes[i, 1], boxes[i, 2], boxes[i, 3], boxes[i, 4]
         kind = int(boxes[i, 0])
         if kind == 1 or kind == 0 and mode == WAVE:     # any touch kills; the wave only slides along the floor and the ceiling
-            gx = max(l - (x + half), (x - half) - r)
+            gx = max(l - (x + wide), (x - wide) - r) * rate
             gy = max(b - (y + half), (y - half) - t)
             gap = max(gx, gy)
             if gap <= 0:
                 return 0.0
             near = min(near, gap)
             continue
-        if kind == 0 and mode == SHIP and x + half <= l < x + 50 and t > under + 1 and b < over - 1:
+        if kind == 0 and mode == SHIP and x + wide <= l < x + 50 and t > under + 1 and b < over - 1:
             near = min(near, max(max(b - (y + half), (y - half) - t), 0.5))   # keep off the fronts of walls
-        if x + half <= l or x - half >= r or y + half < b or y - half > t:
+        if x + wide <= l or x - wide >= r or y + half < b or y - half > t:
             continue
         if kind == 0:           # solid: land on it, or crash into its side
-            slack, core = 10.0, 0.3 * half
+            slack, core, deep = 10.0, 0.3 * half, 0.3 * wide
             top = y - half >= t - slack and s[VY] <= 0
             bottom = y + half <= b + slack and s[VY] >= 0
             if top and (mode != CUBE or not s[FLIP]):
@@ -195,19 +198,24 @@ def step(s, x, press, boxes, lo, hi):
                 s[VY] = 0
                 if s[FLIP]:
                     s[GROUND] = 1
-            elif boxes[i, 5] == 0 and x + core > l and x - core < r and y + core > b and y - core < t:
+            elif boxes[i, 5] == 0 and x + deep > l and x - deep < r and y + core > b and y - core < t:
                 return 0.0              # not the bricks that break (1): they only carry the player
         elif kind == 2:
+            act = int(boxes[i, 5])
+            if act >= 30:
+                s[RATE] = rate = SPEEDS[act - 30] / SPEED
+                wide = half / rate
+                continue
             if s[USED] == i:
                 continue
             s[USED] = i
-            act = int(boxes[i, 5])
             if act >= 20:
                 s[SMALL] = 1.0 if act == 21 else 0.0
                 small = act == 21
                 half, less = (9.0, 0.8) if small else (15.0, 1.0)
                 if mode == WAVE:
                     half = 3.0 if small else 5.0
+                wide = half / rate
             elif act >= 10:
                 flip = 1.0 if act == 11 else 0.0
                 if flip != s[FLIP]:
@@ -219,6 +227,7 @@ def step(s, x, press, boxes, lo, hi):
                 s[MODE] = act
                 mode = act
                 half = (3.0 if small else 5.0) if mode == WAVE else 9.0 if small else 15.0
+                wide = half / rate
                 if act == CUBE:
                     s[FLOOR], s[CEIL] = 0, 1e9
                 else:
@@ -457,18 +466,19 @@ def glide(y, v, flip, buttons, small=0.0):
 
 
 @njit(cache=True)
-def retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small=0.0):
+def retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small=0.0, rate=1.0):
     """How far heights ys, seen at steps ks, are from the best flight of a player that moves this way.
 
     keys = the button for every step after ks[0]. Returns the average error and the state at the end.
     """
     best, speed, end = 1e9, 0.0, np.zeros(NS)
+    end[RATE] = rate
     for wide, many in ((1.6, 10), (0.4, 4)):
         middle = speed
         for i in range(-many, many + 1):
             s = np.zeros(NS)
             s[Y], s[VY], s[MODE], s[FLIP] = ys[0], middle + i * wide, mode, flip
-            s[CEIL], s[USED], s[SINCE], s[HELD], s[SMALL] = 1e9, -1, 99, keys[0], small
+            s[CEIL], s[USED], s[SINCE], s[HELD], s[SMALL], s[RATE] = 1e9, -1, 99, keys[0], small, rate
             off, j = 0.0, 1
             for k in range(int(ks[0]), int(ks[-1])):
                 if step(s, (k + 1) * SPEED / HZ, int(keys[k - int(ks[0])]), boxes, lo, hi) <= 0:
@@ -530,7 +540,7 @@ def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
     are steered using late, noisy height readings. Returns the x reached."""
     s = np.zeros(NS)
     s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = Y1, GROUND1, CEIL1, -1, 99
-    s[MODE], s[SMALL] = MODE1, SMALL1
+    s[MODE], s[SMALL], s[RATE] = MODE1, SMALL1, 1.0
     x, now, change = 0.0, 0, 0
     n = len(presses) * FRAME
     ys, vs = np.zeros(n + 1), np.zeros(n + 1)

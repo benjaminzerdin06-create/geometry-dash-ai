@@ -15,6 +15,8 @@ from multiprocessing import shared_memory
 import cv2
 import numpy as np
 
+from speed import Clock
+
 from camera import FIRST
 from turn import ME
 from sim import CUBE, BALL, FLOOR, HZ, MODE, SMALL, SPEED, Y, index, start_state, step
@@ -78,7 +80,8 @@ def game(name, number, seed, log):
     from draw import Scene
     cv2.setNumThreads(1)
     board, scene = Board(name), Scene(number)
-    n, boxes, end = board.n, scene.level.boxes, scene.level.end - 340
+    clock = Clock(scene.level.boxes)
+    n, boxes, end = board.n, clock.boxes(scene.level.boxes), float(clock.to_u(scene.level.end - 340))
     lo, hi = index(boxes, end + 400)
     rng = np.random.default_rng(seed)
     step(start_state(), 0.0, 0, boxes, lo, hi)
@@ -89,6 +92,7 @@ def game(name, number, seed, log):
         k = (int(n[COUNT]) + 1) % 2
         row = camera.floor - s[Y] * 2.25
         # a crashed player is gone: draw it off the screen
+        x = float(clock.to_x(x))
         pic = scene.picture(x, camera.floor, np.random.default_rng(colours), row=row if alive else -400, small=s[SMALL] > 0)
         board.pic[k], n[COL] = turned(pic, side, row if alive else -400)
         n[T], n[ROW], n[TRUE_X] = t, row + rng.normal(0, 1.0) if alive and 20 < row < 700 else np.nan, x
@@ -109,13 +113,13 @@ def game(name, number, seed, log):
                 alive = step(s, k * SPEED / HZ, down, boxes, lo, hi) > 0
                 if k % 4 == 0:
                     camera.move(s)
-            passed = [-1 if m[1] else 1 for m in scene.level.mirrors if m[0] < k * SPEED / HZ + 20]
+            passed = [-1 if m[1] else 1 for m in scene.level.mirrors if m[0] < float(clock.to_x(k * SPEED / HZ)) + 20]
             if passed and passed[-1] != goal:
                 goal, turn, was = passed[-1], t, side
             part = min((t - turn) / TURN, 1.0)
             side = was + (goal - was) * (2 * part ** 2 if part < 0.5 else 1 - 2 * (1 - part) ** 2)
             show(k * SPEED / HZ, camera, s, t, colours, side)
-            truth.append((n[DEATHS], t, k * SPEED / HZ, camera.floor, s[Y], s[MODE], side, s[SMALL]))
+            truth.append((n[DEATHS], t, float(clock.to_x(k * SPEED / HZ)), camera.floor, s[Y], s[MODE], side, s[SMALL]))
         x = k * SPEED / HZ
         n[BEST] = max(n[BEST], x)
         if alive:

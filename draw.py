@@ -34,7 +34,8 @@ LOOKS = {1: "square_01", 2: "square_02", 3: "square_03", 4: "square_04", 5: "squ
          94: "black_05", 95: "black_06", 96: "black_07", 15: "rod_01", 16: "rod_02", 17: "rod_03",
          18: "d_spikes_01", 19: "d_spikes_02", 20: "d_spikes_03", 21: "d_spikes_04", 41: "chain_01", 48: "d_cloud_01",
          49: "d_cloud_02", 50: "d_ball_01", 51: "d_ball_02", 52: "d_ball_03", 53: "d_ball_04", 54: "d_ball_05",
-         60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01", 143: "brick_02"}
+         60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01", 143: "brick_02",
+         200: "boost_01", 201: "boost_02", 202: "boost_03", 203: "boost_04", 1334: "boost_05"}
 LOOKS.update({k: v for k, v in NEW.items() if k not in LOOKS})
 # other pictures that the game has for the same things. Levels use some of them a hundred times more
 # often than others, and new levels use ones that are in none of the levels here.
@@ -132,6 +133,15 @@ def additions(rng, known, x, up):
         if free(ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2, 4):
             items.append((ox, oy, int(rng.choice([45, 45, 46])), False, False, flat, 1.0))
             boxes.append(np.r_[9, ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2, np.zeros(near.shape[1] - 5)])
+    if rng.random() < 0.7:                      # something that changes the speed, often below a portal
+        kind = int(rng.choice([200, 201, 202, 203, 1334]))
+        ox, oy, (_, w, h) = x + rng.uniform(-60, 330), up + rng.uniform(20, 270), OBJECTS[kind][:3]
+        for hy in (oy, oy + 60 + rng.uniform(0, 30)) if rng.random() < 0.2 else (oy,):
+            if free(ox - w / 2, hy - h / 2, ox + w / 2, hy + h / 2, 2):
+                items.append((ox, hy, kind, False, False, 0, 1.0))
+                part = np.zeros(near.shape[1])
+                part[:7] = PORTAL, ox - w / 2, hy - h / 2, ox + w / 2, hy + h / 2, OBJECTS[kind][4], hy
+                boxes.append(part)
     if rng.random() < 0.25:                     # a pile of bricks that break, often with blocks on it
         ox, low = (x + rng.uniform(-60, 330)) // 30 * 30 + 15, max(up + rng.uniform(-30, 200), 0) // 30 * 30
         wide, high, top = rng.integers(1, 4), rng.integers(1, 6), rng.integers(0, 3)
@@ -320,7 +330,7 @@ class Scene:
                 p, dx, dy = stamp(names[int(ox * 7 + oy * 13) // 30 % len(names)] + "_001", fx, fy, turn, size)
                 paste(canvas, p, c + dx, r + dy, mask[1] if label == SOLID or kind == 40 else tint, fade)
                 continue
-            if label == PORTAL or kind in (45, 46):
+            if label == PORTAL and not name.startswith("boost") or kind in (45, 46):
                 for part in ("_back_001", "_front_001"):
                     if name + part in sprites():
                         p, dx, dy = stamp(name + part, fx, fy, turn, size)

@@ -35,7 +35,8 @@ from look import ROOM, decide_seen, roomy
 from levels import PAD, PORTAL, SOLID
 from memory import CELL, HIGH, Map
 from see import NAMES
-from sim import (BEGIN, BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, SHIP, SMALL, SPEED, SPREAD, UFO, USED, WAVE, VY, Y, doom, glide, index,
+from speed import Found
+from sim import (BEGIN, BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, RATE, SHIP, SMALL, SPEED, SPREAD, UFO, USED, WAVE, VY, Y, doom, glide, index,
                  chase, plan, retrace, start_state, steer, step, sturdiness, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
@@ -62,7 +63,7 @@ QUIT, ATTEMPT, ZERO, SEQ, TIME, ROW, S_TIME, S_FLOOR, S_ROW, S_SEQ, S_SIGHT, ALI
 class Shared:
     SHAPES = [("n", (32,), np.float64), ("pic", (2, 360, 640, 3), np.uint8), ("press", (FRAMES,), np.int8),
               ("want", (FRAMES, 5), np.float32), ("dream", (FRAMES,), np.int8), ("dwant", (FRAMES, 5), np.float32), ("sum", (HIGH, WIDE, len(NAMES)), np.float32), ("seen", (HIGH, WIDE), np.float32),
-              ("did", (FRAMES * FRAME,), np.int8)]
+              ("did", (FRAMES * FRAME,), np.int8), ("speeds", (64, 3), np.float64)]
 
     def __init__(self, name=None):
         size = sum(int(np.prod(s)) * np.dtype(t).itemsize + 64 for _, s, t in self.SHAPES)
@@ -75,7 +76,9 @@ class Shared:
         self.name = self.mem.name
 
     def map(self):
-        return Map(0, (self.sum, self.seen))
+        out = Map(0, (self.sum, self.seen))
+        out.clock = Found(self.speeds)
+        return out
 
 
 # ---------------------------------------------------------------- seer
@@ -125,9 +128,10 @@ def seer(name, eyes):
         t, row, pic = n[TIME], n[ROW], sh.pic[int(seq) % 2].copy()
         if n[SEQ] > seq + 1 or n[ATTEMPT] != attempt:       # it was overwritten while copying
             continue
-        x = (t - n[ZERO]) * SPEED
+        x = (t - n[ZERO]) * SPEED               # counts time; place is where that is in the level
         if x < 0:
             continue
+        place = float(level.clock.to_x(x))
         if not pic.any():                       # the picture turns around: the camera moves on meanwhile
             n[S_FLOOR] = cam.coast(x, row, planned(sh.want, x))
             continue
@@ -135,7 +139,7 @@ def seer(name, eyes):
         if np.isnan(row) and not np.isnan(high):    # faster than the camera: where the plan says, if that is out of sight
             at = cam.ahead(x) - high * PX
             row = at if not 10 < at < 710 else row
-        floor = cam.see(pic, x, row, high)
+        floor = cam.see(pic, place, row, high, x)
         n[S_TIME], n[S_FLOOR], n[S_ROW], n[S_SEQ] = t, floor, row, seq
         # physics knows the height better than the picture while the player stands somewhere
         if n[FIX]:
@@ -143,7 +147,9 @@ def seer(name, eyes):
             n[FIX] = 0
         if x - added >= 22:
             was = off
-            z, many, off = level.add(net, pic, x, floor, turn)
+            z, many, off = level.add(net, pic, place, floor, turn, None if np.isnan(row) else (floor - row) / PX)
+            if level.speedy or not level.clock.same:
+                level.clock.update(level.near(place - 60, place + SIGHT + 60), place)
             if off and abs(off - was) <= CELL:      # twice in a row: the camera was followed wrongly
                 cam.nudge(off * PX)
                 n[LIFTED], off = x, 0
@@ -154,10 +160,10 @@ def seer(name, eyes):
                 move = min(max(0.1 * np.angle(arrows) * 30 / (2 * np.pi), -SLIP), SLIP)
                 arrows *= np.exp(-2j * np.pi * move / 30)
                 if n[ATTEMPT] == attempt and n[ALIVE]:
-                    n[ZERO] += move / SPEED
+                    n[ZERO] += move / float(level.clock.speed(x))
             turn += 1
             added = x
-            n[S_SIGHT] = x + SIGHT
+            n[S_SIGHT] = level.clock.to_u(place + SIGHT)
 
 
 # ---------------------------------------------------------------- planner
@@ -269,7 +275,7 @@ class Body:
             keys = np.array(self.did[int(ks[0]):k], np.int64)
         else:
             keys = np.array([press[max(q - SPREAD, 0) // FRAME] for q in range(int(ks[0]), k)], np.int64)
-        now = retrace(ks, ys, s[MODE], s[FLIP], keys, boxes, lo, hi, s[SMALL])[0]
+        now = retrace(ks, ys, s[MODE], s[FLIP], keys, boxes, lo, hi, s[SMALL], s[RATE])[0]
         if ship:
             now = min(now, chase(ks, ys, s[FLIP], s[SMALL]))
         if now < 4:
@@ -277,7 +283,7 @@ class Body:
         for mode, flip, small in itertools.product((CUBE, SHIP, BALL, UFO, WAVE), (0.0, 1.0), (0.0, 1.0)):
             if (mode, flip, small) == (s[MODE], s[FLIP], s[SMALL]) or ship and mode == SHIP and flip == s[FLIP]:
                 continue
-            off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small)
+            off, end = retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small, s[RATE])
             off += 0.3 * (flip != s[FLIP]) + 0.5 * (mode in (BALL, UFO, WAVE)) + 0.5 * (small != s[SMALL])     # the usual things first
             if off < best[0] and (end[MODE], end[FLIP], end[SMALL]) == (mode, flip, small):
                 best = off, end
@@ -590,6 +596,8 @@ def planner(name, seed, log, memory, crashes, found):
         level.sum[:rows, :wide, :kinds], level.seen[:rows, :wide] = old["sum"], old["seen"]
         level.sum[:rows, :wide, kinds:] = np.log(0.02) * old["seen"][..., None]
         exp.deaths, exp.pads = [tuple(d) for d in old["deaths"]], old["pads"].tolist()
+        if "speeds" in old:
+            sh.speeds[:] = old["speeds"]
         exp.safe = safe if safe.shape[1] == 3 else np.column_stack([safe, np.full(len(safe), 15.0)])
         exp.maybe = [tuple(q) for q in old["maybe"]] if "maybe" in old else []
         exp.floors = [tuple(q) for q in old["floors"]] if "floors" in old else []
@@ -599,6 +607,8 @@ def planner(name, seed, log, memory, crashes, found):
         flown = old["want"].copy() if "want" in old else flown
         sh.press[:], sh.want[:] = best, flown
         whole = [(v[0], np.r_[v[1:], np.zeros(NS + 1 - len(v))]) for v in old["whole"]] if "whole" in old else []
+        for v in whole:
+            v[1][RATE] = v[1][RATE] or 1.0              # from before it knew other speeds
     n[READY2] = 1
     body, ways, route, used, weak, back = None, None, 0.0, 0, False, None
     before, many = exp, MANY
@@ -840,7 +850,7 @@ def planner(name, seed, log, memory, crashes, found):
     known = level.part(0, far + 500)
     if memory:
         np.savez_compressed(memory, sum=known.sum, seen=known.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
-                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), portals=np.array(exp.portals).reshape(-1, 7),
+                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), speeds=sh.speeds, portals=np.array(exp.portals).reshape(-1, 7),
                             halls=np.array(exp.halls).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
                             whole=np.array([np.r_[v[0], v[1]] for v in whole]))
     np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=known.boxes(),
@@ -904,6 +914,7 @@ class Scroll:
 
     def __init__(self):
         self.old = []                       # time and edges of the last pictures
+        self.speed = SPEED
         self.sure = 0
 
     def edges(self, frame):
@@ -914,7 +925,7 @@ class Scroll:
 
     def still(self, a, b, gap, fixed):
         """True if b shows the same place as a, a time gap later."""
-        shift = max(int(round(gap * SPEED * PX / 4)), 1)
+        shift = max(int(round(gap * self.speed * PX / 4)), 1)
         wide = a.shape[1] - shift
         use = np.r_[0:60, 175:wide]
         now, stay, move = b[:, use] * fixed[:, use], a[:, use], a[:, use + shift]
@@ -1039,6 +1050,7 @@ def main():
 
     check = watch                           # stops the bot when the window is left or F8 is pressed
     sh = Shared()
+    clock = Found(sh.speeds)
     n, crashes, found, jobs = sh.n, mp.Queue(), mp.Queue(), mp.Queue()
     helpers = [mp.Process(target=seer, args=(sh.name, a.eyes), daemon=True),
                mp.Process(target=planner, args=(sh.name, a.seed if a.pretend else int(time.time()) % 9999, a.log, a.keep, crashes, found), daemon=True),
@@ -1108,6 +1120,8 @@ def main():
                 row = spot[1] if spot else None
             if turn.flips != flips:
                 scroll = Scroll()
+            if not dead:
+                scroll.speed = float(clock.look().speed((t - n[ZERO]) * SPEED))
             stopped = None if dead else scroll.see(t, frame[::4, ::4, :3].copy())
             # the pieces after a crash can look like a player that slides to the other side, but the picture stands still
             if turning and stopped and t - stopped < 0.2:

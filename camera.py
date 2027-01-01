@@ -91,7 +91,7 @@ class Camera:
         self.stood = None           # since where the player stands still at the bottom of the screen
         self.blind = False          # nothing to see: the height comes from the planned jump
 
-    def see(self, half, x, row=None, height=None):
+    def see(self, half, x, row=None, height=None, clock=None):
         """Takes the next half-size picture and the player's position; returns the floor's row.
 
         row, height = where the player is in the picture and how high it should be by now. High up
@@ -99,6 +99,7 @@ class Camera:
         """
         me = None if row is None or height is None or np.isnan(row + height) else (row, height)
         self.blind = False
+        u = x if clock is None else clock       # the same as x, unless the level scrolls faster or slower
         soft = outline(half)
         new = np.where(soft < HARD, 0, soft)
         self.floor = self.base
@@ -106,7 +107,7 @@ class Camera:
         if me is None:
             self.last = None
         else:
-            self.follow(x, me[0])
+            self.follow(u, me[0])
         ruled = max(self.base + self.way, REST) - self.base
         self.fast = abs(ruled) > FAST
         if (self.gap or self.fast) and self.old is not None:    # it may have moved far: compare around where it should be
@@ -135,7 +136,7 @@ class Camera:
                 follow = self.rule[0]
                 if self.rule[1] is not None:        # something unplanned may have happened
                     push = max(TOP - me[0], 0) - max(me[0] - BOTTOM, 0)
-                    follow = max(follow + push * (1 - (1 - 1 / SLOW) ** ((x - self.rule[1]) / 5.19)), REST)
+                    follow = max(follow + push * (1 - (1 - 1 / SLOW) ** ((u - self.rule[1]) / 5.19)), REST)
                     if abs(self.floor - follow) > DOUBT:
                         self.floor = follow
             elif dx >= 0 and len(cols) > 150 and much >= EMPTY:
@@ -173,7 +174,7 @@ class Camera:
         elif x - self.stood > 47 and FIRST == REST and abs(self.floor - REST) > 25:
             self.floor = self.base = REST
             self.old, self.me, self.blind, self.wrong = (new, x), me, False, []
-        self.rule = (follow if self.blind else self.floor, x)
+        self.rule = (follow if self.blind else self.floor, u)
         return self.floor
 
     def fits(self, new, old, cols, dx, ruled):

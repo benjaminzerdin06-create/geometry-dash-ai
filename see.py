@@ -9,11 +9,11 @@ import numpy as np
 
 NAMES = ["empty", "solid", "hazard", "cube portal", "ship portal", "ball portal", "normal gravity",
          "flipped gravity", "yellow pad", "pink pad", "blue pad", "yellow orb", "pink orb", "blue orb",
-         "UFO portal", "normal size", "small size", "wave portal", "brick"]
+         "UFO portal", "normal size", "small size", "wave portal", "brick", "half speed", "normal speed", "double speed", "triple speed", "fourfold speed"]
 # label -> (what it is for the planner, its action)
 KINDS = {1: (0, 0), 2: (1, 0), 3: (2, 0), 4: (2, 1), 5: (2, 2), 6: (2, 10), 7: (2, 11),
          8: (3, 0), 9: (3, 1), 10: (3, 2), 11: (4, 0), 12: (4, 1), 13: (4, 2),
-         14: (2, 3), 15: (2, 20), 16: (2, 21), 17: (2, 4), 18: (0, 1)}
+         14: (2, 3), 15: (2, 20), 16: (2, 21), 17: (2, 4), 18: (0, 1), 19: (2, 30), 20: (2, 31), 21: (2, 32), 22: (2, 33), 23: (2, 34)}
 LABEL = {v: k for k, v in KINDS.items()}
 W, H = 228, 128                 # size the picture is shrunk to: one pixel is 2.5 units
 UNIT = W * 2.25 / 1280          # pixels per game unit in the small picture
@@ -48,7 +48,7 @@ def truth(boxes, x, floor):
                 l, r, d, u = l - 2, r + 2, d - 4, u + 4
             elif kind == 2:                         # several portals in one place: mark a part of it for each
                 here = near[(near[:, 0] == 2) & (abs(near[:, 1] - l) < 20) & (abs(near[:, 2] - d) < 25), 5] // 10
-                order = [g for g in (0, 2, 1) if g in here]     # from the top: way of moving, size, gravity
+                order = [g for g in (0, 2, 1, 3) if g in here]  # from the top: way of moving, size, gravity, speed
                 i, tall = order.index(b[5] // 10), (u - d) / len(order)
                 d, u = u - (i + 1) * tall, u - i * tall
             out[np.ix_((uy > d) & (uy < u), (ux > l) & (ux < r))] = LABEL[kind, int(b[5])]
