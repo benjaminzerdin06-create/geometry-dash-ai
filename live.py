@@ -367,7 +367,8 @@ class Body:
             fell, s[Y], s[VY] = s[VY] * up < -4, y, speed
             s[GROUND] = self.stands(ys, up, boxes)
             if fell and up > 0 and np.ptp(ys) < 2.5 and ys.mean() > 20:     # it should be falling, but something holds it
-                b = boxes[(boxes[:, 0] == SOLID) & (boxes[:, 1] < self.x + 15) & (boxes[:, 3] > self.x - 15)]
+                # blocks often look a little shorter than they are, so one that ends just behind it can still hold it
+                b = boxes[(boxes[:, 0] == SOLID) & (boxes[:, 1] < self.x + 25) & (boxes[:, 3] > self.x - 25)]
                 if not (abs(b[:, 4] - ys.mean() + half) < 6).any():
                     exp.stood.append((self.x, float(ys.mean()), half))
                 s[GROUND] = 1

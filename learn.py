@@ -210,7 +210,10 @@ class Experience:
             while z < len(path) - 1 and flat[z + 1]:
                 z += 1
             l = (path[a, 0] + 15) // 30 * 30
-            r = max(round((path[z, 0] - 15) / 30) * 30, l + 30)
+            r = round((path[z, 0] - 15) / 30) * 30
+            if r <= l:                          # it stood there too shortly to tell: the tile under it
+                l = (path[a, 0] + path[z, 0]) / 2 // 30 * 30
+                r = l + 30
             if flat[i] and not any(abs(f[2] + half - y) < 6 and f[0] < r and f[1] > l for f in self.floors):
                 self.floors.append((l, r, y - half))
         self.stood = []

@@ -122,14 +122,18 @@ class Camera:
             elif dx >= 0 and len(cols) > 150 and much >= EMPTY:
                 score, lag = self.fits(new, before, cols, dx, ruled)
                 k = int(score.argmax())
-                still = abs(lag[k]) <= 1
+                still, blocks = abs(lag[k]) <= 1, True
                 if (score[k] < UNSURE or still and score[k] < CLEAR) and dx >= 4:       # maybe that is the background
+                    blocks = False
                     clean, old = apart(new, before, dx)
                     if (clean[EDGE:-EDGE, cols] > 0).mean() >= EMPTY / 2:
                         other, _ = self.fits(clean, old, cols, dx, ruled)
+                        blocks = other.max() > 0.4
                         if other.max() > (min(score[k], max(other[k] + 0.15, 0.4)) if still else score[k]):
                             score, k = other, int(other.argmax())
-                if score[k] > 0.25:
+                if not blocks and abs(lag[k]) <= 1 and abs(ruled) > 8:
+                    self.floor += ruled         # only the background stands still
+                elif score[k] > 0.25:
                     part = 0.0
                     if 0 < k < len(score) - 1:
                         a, b, c = score[k - 1:k + 2]
