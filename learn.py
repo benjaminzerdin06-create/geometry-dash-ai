@@ -191,6 +191,26 @@ class Experience:
                 marks.append([HAZARD, x + 8, y - tall, x + 14, y + tall, 0, y])
         return marks
 
+    def rethink(self, boxes, x):
+        """After crashes in one place again and again: forgets a portal or pad it only concluded, if that closes the way.
+
+        boxes = the map as it was seen. Returns what was forgotten.
+        """
+        def open_without(gone):
+            kept = self.portals, self.pads
+            self.portals, self.pads = [p for p in kept[0] if p not in gone], [p for p in kept[1] if p not in gone]
+            ok = plan(self.fix(boxes), x + 200, keep=600)[2]
+            self.portals, self.pads = kept
+            return ok
+        guesses = [p for p in [*self.portals, *self.pads] if x - 900 < p[1] < x + 50]
+        if not guesses or open_without([]):
+            return []
+        for gone in [*([p] for p in guesses), guesses]:
+            if open_without(gone):
+                self.portals, self.pads = [p for p in self.portals if p not in gone], [p for p in self.pads if p not in gone]
+                return gone
+        return []
+
     def puzzling(self, boxes, x, y):
         """True for a crash that nothing on the map explains, at a place never passed alive."""
         b = boxes[(boxes[:, 0] <= HAZARD) & (boxes[:, 1] < x + 27) & (boxes[:, 3] > x - 27)]

@@ -124,6 +124,12 @@ def additions(rng, known, x, up):
     def free(l, d, r, u, space):
         return not any(((n[:, 3] > l - space) & (n[:, 1] < r + space) & (n[:, 4] > d) & (n[:, 2] < u)).any()
                        for n in (near, np.array(boxes).reshape(-1, near.shape[1])))
+    if rng.random() < 0.35:                     # a mirror portal: looks like others, but is not one of the labels
+        ox, oy, flat = x + rng.uniform(-60, 330), up + rng.uniform(20, 270), 90 if rng.random() < 0.3 else 0
+        w, h = (100, 50) if flat else (50, 100)
+        if free(ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2, 4):
+            items.append((ox, oy, int(rng.choice([45, 45, 46])), False, False, flat, 1.0))
+            boxes.append(np.r_[9, ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2, np.zeros(near.shape[1] - 5)])
     for _ in range(rng.integers(1, 9)):
         what = rng.random()
         if what < 0.4:                          # a pad on a block or on the floor, sometimes several in a row

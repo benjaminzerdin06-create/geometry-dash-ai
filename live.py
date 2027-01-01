@@ -630,6 +630,8 @@ def planner(name, seed, log, memory, crashes, found):
                         same_place = [v for v in again if abs(v - x) < 100]
                         if len(same_place) > 1:
                             anew = max(min(same_place) - 200 - 150 * (len(same_place) - 1), 0.0)
+                            for p in exp.rethink(level.part(0, x + 530).boxes(), x):
+                                print(f"no longer believes in the {'portal' if p[0] == PORTAL else 'pad'} at {p[1]:.0f}", file=out, flush=True)
                     if x > far + 20:
                         again, anew = [], None
                     if x > far + 20:

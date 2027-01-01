@@ -22,6 +22,9 @@ def gate(left, cx, cy, action, wide, high):
         w, h = h, w
         if wide * CELL < w - 10:                        # its right part is not in view yet
             cx = left + w / 2
+        middle = cx // 30 * 30 + 15             # those stand in the middle of a tile
+        if abs(cx - middle) < 11:
+            cx = middle
     return cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2
 
 
@@ -214,6 +217,15 @@ class Map:
                     mx, my = cx // 30 * 30 + 15, cy // 30 * 30 + 15
                     if tall == 6 and abs(cx - mx) < 6 and abs(cy - my) < 6:     # most stand in the middle of a tile
                         l, r, d, u = mx - 3, mx + 3, my - 6, my + 6
+                elif kind == HAZARD and ww * CELL > 25 and hh * CELL > 30:      # a saw blade, or several things: follow the shape
+                    for a in range(0, ww, 2):
+                        b = min(a + 2, ww)
+                        for u, e in runs(part[:, a:b].any(1)):
+                            x0, x1, y0, y1 = (l + a) * CELL, (l + b) * CELL, (d + u) * CELL + 2, (d + e) * CELL - 2
+                            x0, x1 = x0 + 3 * (a == 0), x1 - 3 * (b == ww)
+                            if y1 > y0 and x1 > x0:
+                                rows.append([HAZARD, x0, y0, x1, y1, 0, (y0 + y1) / 2])
+                    continue
                 elif kind == HAZARD:                    # a row of spikes, less the margin it was taught with
                     l, r, d, u = l * CELL + 3, (l + ww) * CELL - 3, d * CELL + 2, (d + hh) * CELL - 2
                 else:
