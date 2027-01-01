@@ -19,6 +19,7 @@ NS = 13
 CELL = 30.0
 LATE = 10                       # steps a press may be late without failing
 FRAGILE = 400.0                 # cost of a spot where a small timing error is deadly
+MIDDLE = 1.0                    # how much ships and UFOs keep to the middle when nothing else matters
 SLIDE = 15.0                    # how close to danger a ship counts as that slides along something
 WOBBLE = 4.0                    # how far off the ship may be when it turns back into a cube
 EDGE = 22                       # steps the cube should be able to stay where it lands
@@ -284,6 +285,8 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle, weight=1.0, ro
                     total += 6.0 * (10 + s[SINCE])      # better to press well before an orb
                 if s[MODE] == SHIP:
                     total += 0.25 * s[VY] ** 2          # gentle flight leaves room to correct
+                if s[MODE] == SHIP or s[MODE] == UFO:   # in the middle every way is still open
+                    total += MIDDLE * ((s[Y] - (s[FLOOR] + s[CEIL]) / 2) / 150) ** 2
                 if (s[MODE] == CUBE or s[MODE] == BALL) and s[GROUND] and not was:
                     edge = s.copy()                     # landing on the last bit of a block: risky
                     for j in range(EDGE):

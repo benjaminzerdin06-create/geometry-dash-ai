@@ -187,6 +187,7 @@ class Body:
 
     def forward(self, k, press, boxes, lo, hi, s=None):
         s, i, x = self.s if s is None else s, self.k, 0.0
+        self.through = False            # did it have to pass through something deadly?
         for i in range(self.k, k):
             x = (i + 1) * SPEED / HZ
             keep, frame = s.copy(), max(i - SPREAD, 0) // FRAME
@@ -197,7 +198,7 @@ class Body:
                 elif self.want[frame, 4]:
                     button = int(steer(s[Y], s[VY], *self.want[frame, [0, 1, 3]].tolist()))
             if step(s, x, button, boxes, lo, hi) <= 0:
-                s[:] = keep             # the map says this is deadly, but it is still alive
+                s[:], self.through = keep, True     # the map says this is deadly, but it is still alive
                 s[Y] += s[VY] * K
         return s
 
@@ -751,7 +752,7 @@ def planner(name, seed, log, memory, crashes, found):
             if crash:
                 continue
             presses = lead[first:first + 8].copy() if x < far - 100 else np.array([int(tries) // 2 % 2] * 8, np.int8)
-        if len(presses) * FRAME * SPEED / HZ >= view - 10:
+        if len(presses) * FRAME * SPEED / HZ >= view - 10 and not body.through:     # behind a wall there is always a way
             trap = None
         else:
             trap = trap or x
