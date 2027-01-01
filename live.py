@@ -588,6 +588,7 @@ def planner(name, seed, log, memory, crashes, found):
     n[READY2] = 1
     body, ways, route, used, weak, back = None, None, 0.0, 0, False, None
     before, many = exp, MANY
+    again, anew = [], None              # crashes long before the furthest place, and from where to plan anew because of them
     if far:
         crashes.put((copy.deepcopy(exp), whole, best.copy(), far, 0))
     made = []                           # what it decided, to find out later why something went wrong
@@ -614,6 +615,13 @@ def planner(name, seed, log, memory, crashes, found):
                             path = np.vstack([path, (x, last_y, path[-1, 2])])
                         exp.add(path, sure)     # only real sightings: a line between them could cut a corner
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
+                    if weak:                    # twice at the same place: do not repeat it there, and begin earlier every time
+                        again.append(x)
+                        same_place = [v for v in again if abs(v - x) < 100]
+                        if len(same_place) > 1:
+                            anew = max(min(same_place) - 200 - 150 * (len(same_place) - 1), 0.0)
+                    if x > far + 20:
+                        again, anew = [], None
                     if x > far + 20:
                         far, stuck, redo, best, flown, whole, back = x, 0, 0.0, sh.press.copy(), body.flown(x - 20, sh.want), body.whole, None
                     else:
@@ -658,6 +666,8 @@ def planner(name, seed, log, memory, crashes, found):
             if ways is not None:                        # follow the careful route, then plan while playing
                 sh.want[:] = trail = ways
                 start = max(0.0, min(route, far + 60) - 300 * (1 + stuck // 2 % 4))
+            if anew is not None:
+                start = min(start, anew)
             begin = start
             rng = np.random.default_rng([seed, int(tries)])
             forget = {}
@@ -907,11 +917,14 @@ class Scroll:
             return None
         early = [v[1] for v in back if t - v[0] > 0.15]
         fixed = np.ones_like(new) if len(early) < 12 else (np.minimum.reduce(early[::len(early) // 3]) == 0).astype(np.float32)
-        when = None
-        for u, e in reversed(back):
-            if not self.still(e, new, t - u, fixed):
+        # flying pieces hide it in some of the pictures, and a repeating pattern can look still now and then
+        when, same = None, 0
+        for k, (u, e) in enumerate(reversed(back), 1):
+            if self.still(e, new, t - u, fixed):
+                same += 1
+                when = u if same >= 0.7 * k else when
+            elif same < 0.4 * k:
                 break
-            when = u
         # a repeating pattern can line up with itself once, so several checks must agree
         self.sure = self.sure + 1 if when is not None and t - when >= 0.075 else 0
         return when if self.sure >= 3 else None

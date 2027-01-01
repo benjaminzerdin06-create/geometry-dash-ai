@@ -78,7 +78,7 @@ class Experience:
                 # a block stays if the player stood on it, or hung under it, more often than it was inside
                 on = (np.minimum(abs(y - half - b[4]), abs(y + half - b[2])) < 3).sum() if b[0] == SOLID else 0
                 keep[i] = inside.sum() <= on
-                if keep[i] and b[0] == HAZARD:          # passed closely: it cannot reach into where the player was
+                if keep[i] and b[0] == HAZARD and not any(abs(d[0] - b[1]) < 60 and abs(d[1] - b[6]) < 60 for d in self.deaths):          # passed closely: it cannot reach into where the player was
                     for px, py, e in zip(x, y, half - 2):
                         l, d, r1, u = out[i, 1:5]
                         into = np.array([px + e - l, py + e - d, r1 - px + e, u - py + e])
