@@ -146,6 +146,9 @@ class Map:
                 a, b = sides(big[r * n:(r + 1) * n].mean(0), l * n, e * n, n)
                 rows.append([SOLID, a * CELL, r * 30, b * CELL, r * 30 + 30, 0, r * 30 + 15])
                 cover[r * n:(r + 1) * n, a:b] = 1
+        # bricks that break: whole tiles as well
+        loose = (lab == NAMES.index("brick"))[:high // n * n, :solid.shape[1] // n * n].reshape(high // n, n, -1, n).mean((1, 3))
+        rows += [[SOLID, c * 30, r * 30, c * 30 + 30, r * 30 + 30, 1, r * 30 + 15] for r, c in zip(*np.nonzero(loose > 0.45)) if not full[r, c]]
         # what is left over: thin platforms and blocks that are off the grid
         # a thin slab on top of a full block: it is 14 units high
         for r in range(len(full) - 1):

@@ -32,7 +32,7 @@ LOOKS = {1: "square_01", 2: "square_02", 3: "square_03", 4: "square_04", 5: "squ
          94: "black_05", 95: "black_06", 96: "black_07", 15: "rod_01", 16: "rod_02", 17: "rod_03",
          18: "d_spikes_01", 19: "d_spikes_02", 20: "d_spikes_03", 21: "d_spikes_04", 41: "chain_01", 48: "d_cloud_01",
          49: "d_cloud_02", 50: "d_ball_01", 51: "d_ball_02", 52: "d_ball_03", 53: "d_ball_04", 54: "d_ball_05",
-         60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01"}
+         60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01", 143: "brick_02"}
 LOOKS.update({k: v for k, v in NEW.items() if k not in LOOKS})
 # other pictures that the game has for the same things. Levels use some of them a hundred times more
 # often than others, and new levels use ones that are in none of the levels here.
@@ -101,7 +101,7 @@ def disguise(rng):
     for kind, names in SPIKES.items():
         out[kind] = (str(rng.choice([n for n in names if n + "_001" in sprites()])),)
     for kind, thing in OBJECTS.items():
-        if thing[:3] == (SOLID, 30, 30):
+        if thing[:3] == (SOLID, 30, 30) and thing[4] == 0:
             out[kind] = ()
     family = alike(BLOCKS[rng.integers(len(BLOCKS))]) or alike(BLOCKS[0])
     if rng.random() < 0.3:                      # two styles in one picture
@@ -130,6 +130,17 @@ def additions(rng, known, x, up):
         if free(ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2, 4):
             items.append((ox, oy, int(rng.choice([45, 45, 46])), False, False, flat, 1.0))
             boxes.append(np.r_[9, ox - w / 2, oy - h / 2, ox + w / 2, oy + h / 2, np.zeros(near.shape[1] - 5)])
+    if rng.random() < 0.25:                     # a pile of bricks that break, often with blocks on it
+        ox, low = (x + rng.uniform(-60, 330)) // 30 * 30 + 15, max(up + rng.uniform(-30, 200), 0) // 30 * 30
+        wide, high, top = rng.integers(1, 4), rng.integers(1, 6), rng.integers(0, 3)
+        if free(ox - 15, low + 0.5, ox + 30 * wide - 15, low + 30 * (high + top), 0):
+            for i in range(wide):
+                for j in range(high + top):
+                    kind, cy = 143 if j < high else 69, low + 30 * j + 15
+                    items.append((ox + 30 * i, cy, kind, False, False, 0, 1.0))
+                    part = np.zeros(near.shape[1])
+                    part[:7] = SOLID, ox + 30 * i - 15, cy - 15, ox + 30 * i + 15, cy + 15, OBJECTS[kind][4], cy
+                    boxes.append(part)
     for _ in range(rng.integers(1, 9)):
         what = rng.random()
         if what < 0.4:                          # a pad on a block or on the floor, sometimes several in a row
@@ -471,7 +482,8 @@ def layouts(hold=()):
     from levels import ONLINE
     files = [*(ART / "levels").glob("*.txt"), *ONLINE.glob("*.txt")]
     numbers = [int(f.stem) for f in files if f.stem.isdigit() and not 100 <= int(f.stem) < 10000]
-    return sorted(set(numbers) - set(hold))
+    # the newest levels are made of glow and see-through layers, which are not drawn here the way they look
+    return sorted(n for n in set(numbers) - set(hold) if max(int(o["1"]) for o in raw_objects(n)) < 1000)
 
 
 if __name__ == "__main__":

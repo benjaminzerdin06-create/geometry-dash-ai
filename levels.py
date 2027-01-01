@@ -28,6 +28,7 @@ for i in (62, 65, 66, 68):          # thin platforms: middle, right end, left en
     OBJECTS[i] = (SOLID, 30, 16, 0, 0)
 for i in (69, 70, 71, 72, 74, 75, 83, 90, 91, 92, 93, 95, 96):       # 73 and 94 are painted filling, like 5
     OBJECTS[i] = (SOLID, 30, 30, 0, 0)
+OBJECTS[143] = (SOLID, 30, 30, 0, 1)     # a brick that breaks when something runs into it
 OBJECTS[8] = (HAZARD, 6, 12, 0, 0)
 OBJECTS[39] = (HAZARD, 6, 5.6, 0, 0)
 OBJECTS[103] = (HAZARD, 4, 7.6, 0, 0)

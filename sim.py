@@ -195,8 +195,8 @@ def step(s, x, press, boxes, lo, hi):
                 s[VY] = 0
                 if s[FLIP]:
                     s[GROUND] = 1
-            elif x + core > l and x - core < r and y + core > b and y - core < t:
-                return 0.0
+            elif boxes[i, 5] == 0 and x + core > l and x - core < r and y + core > b and y - core < t:
+                return 0.0              # not the bricks that break (1): they only carry the player
         elif kind == 2:
             if s[USED] == i:
                 continue
@@ -242,7 +242,7 @@ def step(s, x, press, boxes, lo, hi):
                 if kind == 4:       # pushed towards the new ground
                     s[VY] = up * JUMP * (0.3 if mode == BALL else 0.8) * less
                 else:
-                    s[VY] = up * 12.0 * scale
+                    s[VY] = up * 6.4 * scale    # measured in pictures of level 10, to 2 units
             elif kind == 3:
                 s[VY] = up * (16.0 if act == 0 else 10.4) * (0.6 if mode == BALL else 1.0) * less
             else:
