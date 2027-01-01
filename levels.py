@@ -17,7 +17,7 @@ SOLID, HAZARD, PORTAL, PAD, ORB = range(5)
 LABELS = ["solid", "hazard", "portal", "pad", "orb"]
 
 # id: (label, width, height, y offset of the hitbox, action)
-# Actions: portals 0 cube, 1 ship, 2 ball, 3 UFO, 10 normal gravity, 11 flipped gravity, 20 normal size, 21 small.
+# Actions: portals 0 cube, 1 ship, 2 ball, 3 UFO, 4 wave, 10 normal gravity, 11 flipped gravity, 20 normal size, 21 small.
 #          pads and orbs 0 yellow, 1 pink, 2 blue.
 OBJECTS = {}
 for i in (1, 2, 3, 4, 6, 7):         # 5 is only painted filling
@@ -36,6 +36,7 @@ OBJECTS[12] = (PORTAL, 34, 86, 0, 0)
 OBJECTS[13] = (PORTAL, 34, 86, 0, 1)
 OBJECTS[47] = (PORTAL, 34, 86, 0, 2)
 OBJECTS[111] = (PORTAL, 34, 86, 0, 3)
+OBJECTS[660] = (PORTAL, 34, 86, 0, 4)
 OBJECTS[99] = (PORTAL, 31, 90, 0, 20)
 OBJECTS[101] = (PORTAL, 31, 90, 0, 21)
 OBJECTS[10] = (PORTAL, 25, 75, 0, 10)

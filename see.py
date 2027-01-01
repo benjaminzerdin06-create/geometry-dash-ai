@@ -9,11 +9,11 @@ import numpy as np
 
 NAMES = ["empty", "solid", "hazard", "cube portal", "ship portal", "ball portal", "normal gravity",
          "flipped gravity", "yellow pad", "pink pad", "blue pad", "yellow orb", "pink orb", "blue orb",
-         "UFO portal", "normal size", "small size"]
+         "UFO portal", "normal size", "small size", "wave portal"]
 # label -> (what it is for the planner, its action)
 KINDS = {1: (0, 0), 2: (1, 0), 3: (2, 0), 4: (2, 1), 5: (2, 2), 6: (2, 10), 7: (2, 11),
          8: (3, 0), 9: (3, 1), 10: (3, 2), 11: (4, 0), 12: (4, 1), 13: (4, 2),
-         14: (2, 3), 15: (2, 20), 16: (2, 21)}
+         14: (2, 3), 15: (2, 20), 16: (2, 21), 17: (2, 4)}
 LABEL = {v: k for k, v in KINDS.items()}
 W, H = 228, 128                 # size the picture is shrunk to: one pixel is 2.5 units
 UNIT = W * 2.25 / 1280          # pixels per game unit in the small picture

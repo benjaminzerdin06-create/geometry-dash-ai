@@ -24,7 +24,7 @@ ART = GAME / "Resources"
 LOOKS = {1: "square_01", 2: "square_02", 3: "square_03", 4: "square_04", 5: "square_05", 6: "square_06", 7: "square_07",
          8: "spike_01", 39: "spike_02", 103: "spike_03", 9: "pit_01", 61: "pit_04", 10: "portal_01", 11: "portal_02",
          12: "portal_03", 13: "portal_04", 45: "portal_05", 46: "portal_06", 47: "portal_07",
-         99: "portal_08", 101: "portal_09", 111: "portal_10",
+         99: "portal_08", 101: "portal_09", 111: "portal_10", 660: "portal_13",
          35: "bump_01", 140: "bump_03", 67: "gravbump_01", 36: "ring_01", 141: "ring_03", 84: "gravring_01",
          40: "plank_01", 62: "square_b_01", 65: "square_b_04", 66: "square_b_05", 68: "square_b_06",
          69: "square_f_01", 70: "square_f_02", 71: "square_f_03", 72: "square_f_05", 73: "square_c_05", 74: "square_f_06",
@@ -130,7 +130,7 @@ def additions(rng, known, x, up):
             sx, top = ground[rng.integers(len(ground))]
             places = [(sx + 30 * k, top + OBJECTS[kind][2] / 2, 0) for k in range(rng.integers(1, 4) if rng.random() < 0.2 else 1)]
         else:
-            kind = int(rng.choice([36, 141, 84] if what < 0.6 else [k for k in (10, 11, 12, 13, 47, 99, 101, 111, 111) if k in OBJECTS]))
+            kind = int(rng.choice([36, 141, 84] if what < 0.6 else [k for k in (10, 11, 12, 13, 47, 99, 101, 111, 111, 660, 660) if k in OBJECTS]))
             flat = 90 if what >= 0.6 and rng.random() < 0.3 else 0
             places = [(x + rng.uniform(-60, 330), up + rng.uniform(20, 270), flat)]
         for ox, oy, turn in places:
@@ -140,7 +140,7 @@ def additions(rng, known, x, up):
             if free(l, d + 0.5, r, u + 12, 0 if what < 0.4 else 4):
                 two = [kind]
                 if what >= 0.6 and not turn and rng.random() < 0.4:     # levels often put two portals in one place
-                    two.append(int(rng.choice([k for k in (10, 11, 12, 13, 47, 99, 101, 111) if OBJECTS[k][4] // 10 != OBJECTS[kind][4] // 10])))
+                    two.append(int(rng.choice([k for k in (10, 11, 12, 13, 47, 99, 101, 111, 660) if OBJECTS[k][4] // 10 != OBJECTS[kind][4] // 10])))
                 for k in two:
                     shift = 0 if k == kind else int(rng.integers(-3, 4)) * 5
                     _, w, h = OBJECTS[k][:3]
@@ -386,6 +386,15 @@ class Scene:
             cv2.fillPoly(canvas, [np.int32(np.round(corners))], (ink * 255).tolist())
 
 
+def gloom(picture, rng):
+    """The same picture in a very dark level: little light, mostly in one colour, and black edges."""
+    ink = rng.uniform(0.08, 0.45) * (0.35 + 0.65 * colour(rng, 0.9)) / 0.7
+    r, c = np.ogrid[:picture.shape[0], :picture.shape[1]]
+    edge = np.maximum(abs(r / picture.shape[0] - 0.5), abs(c / picture.shape[1] - 0.5)) * 2
+    light = 1 - rng.uniform(0, 0.8) * np.clip(edge, 0, 1) ** 2
+    return cv2.convertScaleAbs(picture * light[..., None] * ink)
+
+
 def some(job):
     """Pictures and labels of random places in one level, ready for training."""
     from see import ready, truth
@@ -421,7 +430,10 @@ def some(job):
         if rng.random() < (0.6 if mask else 0.35):
             more, boxes = additions(rng, known, x, up)
             known = np.vstack([known, *boxes])
-        out.append((ready(scene.picture(x, floor, rng, mask=mask, saws=saws, more=more)), truth(known, x, floor)))
+        picture = scene.picture(x, floor, rng, mask=mask, saws=saws, more=more)
+        if rng.random() < 0.2:                  # some levels are almost black
+            picture = gloom(picture, rng)
+        out.append((ready(picture), truth(known, x, floor)))
     return out
 
 
