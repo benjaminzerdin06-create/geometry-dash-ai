@@ -596,6 +596,7 @@ def planner(name, seed, log, memory, crashes, found):
         level.sum[:rows, :wide, :kinds], level.seen[:rows, :wide] = old["sum"], old["seen"]
         level.sum[:rows, :wide, kinds:] = np.log(0.02) * old["seen"][..., None]
         exp.deaths, exp.pads = [tuple(d) for d in old["deaths"]], old["pads"].tolist()
+        exp.blocks = old["blocks"].tolist() if "blocks" in old else []
         if "speeds" in old:
             sh.speeds[:] = old["speeds"]
         exp.safe = safe if safe.shape[1] == 3 else np.column_stack([safe, np.full(len(safe), 15.0)])
@@ -850,7 +851,7 @@ def planner(name, seed, log, memory, crashes, found):
     known = level.part(0, far + 500)
     if memory:
         np.savez_compressed(memory, sum=known.sum, seen=known.seen, deaths=np.array(exp.deaths).reshape(-1, 2),
-                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), speeds=sh.speeds, portals=np.array(exp.portals).reshape(-1, 7),
+                            pads=np.array(exp.pads).reshape(-1, 7), maybe=np.array(exp.maybe).reshape(-1, 3), floors=np.array(exp.floors).reshape(-1, 3), speeds=sh.speeds, blocks=np.array(exp.blocks).reshape(-1, 8), portals=np.array(exp.portals).reshape(-1, 7),
                             halls=np.array(exp.halls).reshape(-1, 3), safe=exp.safe, far=far, press=best, want=flown,
                             whole=np.array([np.r_[v[0], v[1]] for v in whole]))
     np.savez(log.replace(".txt", ".npz"), deaths=np.array(exp.deaths), press=best, far=far, boxes=known.boxes(),

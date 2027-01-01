@@ -61,7 +61,8 @@ class Map:
         """How many units too low the height is, judged by what this map already knows about the place.
 
         p = labels of spots at ux, uy. Moves the picture up and down over the map and looks where
-        blocks and spikes fall on blocks and spikes. 0 unless another height fits clearly better.
+        blocks and spikes fall on blocks and spikes. 0 unless another height fits better. A small
+        difference is enough: pictures at a wrong height would soon spoil what the map knows.
         """
         here = p[:, 1] + p[:, 2]
         if here.sum() < 40:                     # hardly anything to compare
@@ -82,7 +83,7 @@ class Map:
                 fit[i] = 1 - np.abs(s - k).sum() / (s.sum() + k.sum() + 1e-6)
         i = int(fit.argmax())
         apart = fit[abs(LIFTS - LIFTS[i]) >= 3].max()
-        if abs(LIFTS[i]) < 2 or fit[i] < 0.5 or fit[i] < fit[len(LIFTS) // 2] + 0.15 or fit[i] < apart + 0.05:
+        if abs(LIFTS[i]) < 2 or fit[i] < 0.5 or fit[i] < fit[len(LIFTS) // 2] + 0.05 or fit[i] < apart + 0.02:
             return 0
         return int(LIFTS[i]) * CELL
 
@@ -203,9 +204,9 @@ class Map:
             for j, ((l, d, ww, hh, area), (cx, cy)) in enumerate(zip(stat[1:], mid[1:]), 1):
                 if area < least * (2 if sure and kind != PAD else 1) or (sure and kind == HAZARD and min(ww, hh) < 2):
                     continue
-                if kind == HAZARD and d and d + hh < high and min(
+                if kind == HAZARD and hh * CELL <= 30 and d and d + hh < high and min(
                         (lab[d - 1, l:l + ww] == 1).mean(), (lab[d + hh, l:l + ww] == 1).mean()) > 0.6:
-                    continue                            # inside a block
+                    continue                            # a speck inside a block
                 if kind in (PAD, ORB):                  # several side by side look like one wide thing
                     many = max(round((ww * CELL - w) / 30) + 1, 1)
                     if many > 1:
