@@ -12,7 +12,8 @@ FRAME = 4
 SPEED = 311.58                  # units a second at normal speed
 K = 54.0 / HZ                   # the game's own time unit, per step
 GRAVITY, JUMP = 0.958199, 11.180032
-CUBE, SHIP, BALL, UFO = 0, 1, 2, 3
+CUBE, SHIP, BALL, UFO, WAVE = 0, 1, 2, 3, 4
+CLIMB = SPEED / HZ / K          # the wave goes up or down as fast as it goes forward (small: twice that)
 # state columns
 Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL = range(13)
 NS = 13
@@ -87,6 +88,8 @@ def step(s, x, press, boxes, lo, hi):
     up = -1.0 if s[FLIP] else 1.0
     mode, small = int(s[MODE]), s[SMALL] > 0
     half, less = (9.0, 0.8) if small else (15.0, 1.0)       # half its size, and how much weaker it jumps
+    if mode == WAVE:
+        half = 3.0 if small else 5.0
     tap = mode == UFO and s[FRESH] > 0
     v = s[VY] * up              # speed away from the ground
     if mode == CUBE:
@@ -107,6 +110,8 @@ def step(s, x, press, boxes, lo, hi):
             v = -JUMP * 0.3 * less
         else:
             v = max(v - GRAVITY * 0.6 * K, -15.0)
+    elif mode == WAVE:
+        v = (CLIMB if press else -CLIMB) * (2.0 if small else 1.0)
     else:
         if tap:                 # a UFO hops wherever it is
             v = max(v, 6.8 if small else 7.0)
@@ -153,7 +158,7 @@ def step(s, x, press, boxes, lo, hi):
     for i in range(lo[c], hi[c]):
         l, b, r, t = boxes[i, 1], boxes[i, 2], boxes[i, 3], boxes[i, 4]
         kind = int(boxes[i, 0])
-        if kind == 1:           # hazard: any touch kills
+        if kind == 1 or kind == 0 and mode == WAVE:     # any touch kills; the wave only slides along the floor and the ceiling
             gx = max(l - (x + half), (x - half) - r)
             gy = max(b - (y + half), (y - half) - t)
             gap = max(gx, gy)
@@ -190,6 +195,8 @@ def step(s, x, press, boxes, lo, hi):
                 s[SMALL] = 1.0 if act == 21 else 0.0
                 small = act == 21
                 half, less = (9.0, 0.8) if small else (15.0, 1.0)
+                if mode == WAVE:
+                    half = 3.0 if small else 5.0
             elif act >= 10:
                 flip = 1.0 if act == 11 else 0.0
                 if flip != s[FLIP]:
@@ -200,6 +207,7 @@ def step(s, x, press, boxes, lo, hi):
                     s[VY] *= 0.5        # the ball's portal keeps the full speed
                 s[MODE] = act
                 mode = act
+                half = (3.0 if small else 5.0) if mode == WAVE else 9.0 if small else 15.0
                 if act == CUBE:
                     s[FLOOR], s[CEIL] = 0, 1e9
                 else:
@@ -259,7 +267,7 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle, weight=1.0, ro
             if press and s[MODE] != SHIP:
                 total += 0.05       # no pointless holding
             first = trio[0]
-            if not press and first[HELD] and first[SINCE] > -12:
+            if not press and first[HELD] and first[SINCE] > -12 and s[MODE] != WAVE:
                 total += 20.0 * (12 + first[SINCE]) / 12 + 5    # very short tap
             if press and not first[HELD] and (s[MODE] == CUBE or s[MODE] == BALL) and s[GROUND]:
                 late = s.copy()         # would a slightly late press still work?
@@ -279,14 +287,14 @@ def expand(states, old, cost, x0, boxes, lo, hi, comfort, toggle, weight=1.0, ro
                 if near <= 0:
                     alive = False
                     break
-                room = 25.0 if s[MODE] == SHIP else comfort
+                room = 25.0 if s[MODE] == SHIP or s[MODE] == WAVE else comfort
                 if near < room:
-                    total += (room - near) ** 2 * (0.1 if s[MODE] == SHIP else 1.0)
+                    total += (room - near) ** 2 * (0.1 if s[MODE] == SHIP or s[MODE] == WAVE else 1.0)
                 if s[USED] != used and boxes[int(s[USED]), 0] == 4 and s[SINCE] > -10:
                     total += 6.0 * (10 + s[SINCE])      # better to press well before an orb
                 if s[MODE] == SHIP:
                     total += 0.25 * s[VY] ** 2          # gentle flight leaves room to correct
-                if s[MODE] == SHIP or s[MODE] == UFO:   # in the middle every way is still open
+                if s[MODE] == SHIP or s[MODE] == UFO or s[MODE] == WAVE:   # in the middle every way is still open
                     total += MIDDLE * ((s[Y] - (s[FLOOR] + s[CEIL]) / 2) / 150) ** 2
                 if (s[MODE] == CUBE or s[MODE] == BALL) and s[GROUND] and not was:
                     edge = s.copy()                     # landing on the last bit of a block: risky
@@ -380,7 +388,7 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=
         trio, past, score, parent = trio[order], past[order], score[order], parent[order]
         new = trio[:, 1]
         key = np.column_stack([np.round(new[:, Y] * 1.0), np.round(new[:, VY] * 2),
-                               new[:, MODE] + 4 * new[:, SMALL], new[:, [FLIP, GROUND, HELD, FRESH]],
+                               new[:, MODE] + 5 * new[:, SMALL], new[:, [FLIP, GROUND, HELD, FRESH]],
                                past, np.clip(new[:, SINCE], -12, 14) // 4 + 3,
                                np.minimum(new[:, FIRED], 12) // 4,
                                # where the early and late copies are matters too
@@ -395,7 +403,7 @@ def plan(boxes, end, start=None, x=0.0, comfort=8.0, toggle=0.3, keep=6000, old=
         first = np.sort(first)
         if len(first) > keep:       # keep the best few at every height, so no path is forgotten
             q = new[first]
-            group = (np.round(q[:, Y] / 10) * 8 + q[:, MODE] * 2 + q[:, FLIP]).astype(np.int64)
+            group = (np.round(q[:, Y] / 10) * 10 + q[:, MODE] * 2 + q[:, FLIP]).astype(np.int64)
             by = np.argsort(group, kind="stable")
             g = group[by]
             begin = np.maximum.accumulate(np.where(np.r_[True, g[1:] != g[:-1]], np.arange(len(g)), 0))
