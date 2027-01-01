@@ -4,6 +4,7 @@ Units are the game's: one block is 30, the floor is y = 0, up is positive.
 The game's files are only read, never changed.
 """
 import base64
+import json
 import zlib
 from pathlib import Path
 
@@ -52,6 +53,37 @@ OBJECTS[84] = (ORB, 36, 36, 0, 2)
 IGNORED = {5, 73, 94, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 41,
            45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 104, 105, 106,
            107, 142}
+
+
+def more_kinds(path=Path(__file__).parent / "data" / "objects.json"):
+    """Adds the kinds of later levels from a list of all objects, if there is one: number -> type, size, picture.
+
+    What is above was measured, so it stays. Returns the names of the new ones' pictures.
+    """
+    looks = {}
+    for k, v in (json.loads(path.read_text()) if path.exists() else {}).items():
+        k, kind, name = int(k), v["type"], str(v["frame"] or "")
+        if k in OBJECTS or k in IGNORED or k == 0 or "triangle" in name or "slope" in name:
+            continue                            # nobody knows slopes yet
+        w, h = 30 * v["gridW"], 30 * v["gridH"]
+        if kind == "solid" and w and h:
+            OBJECTS[k] = (SOLID, w, h, 0, 0)
+        elif kind == "hazard" and v.get("hitbox_radius"):
+            OBJECTS[k] = (HAZARD, 1.6 * v["hitbox_radius"], 1.6 * v["hitbox_radius"], 0, 0)     # a circle, as a box
+        elif kind == "hazard":
+            a, b = v.get("spriteW") or w, v.get("spriteH") or h
+            if not a or not b:
+                continue
+            OBJECTS[k] = (HAZARD, a * v.get("hitboxScaleX", 0.2 if "pike" in name else 0.3), b * v.get("hitboxScaleY", 0.4), 0, 0)
+        elif kind in ("deco", "soliddeco", "pixel", "particle", "coin", "trigger"):
+            IGNORED.add(k)
+        else:
+            continue
+        looks[k] = name.replace("_001.png", "")
+    return looks
+
+
+NEW = more_kinds()
 
 
 def raw_objects(number: int) -> list[dict]:

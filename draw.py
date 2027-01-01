@@ -14,7 +14,7 @@ from functools import lru_cache
 import cv2
 import numpy as np
 
-from levels import GAME, HAZARD, OBJECTS, ORB, PAD, PORTAL, SOLID, Level, raw_objects
+from levels import GAME, HAZARD, NEW, OBJECTS, ORB, PAD, PORTAL, SOLID, Level, raw_objects
 
 PX = 1.125                      # pixels per unit in a half-size (640 x 360) picture
 ME = 469.5 / 2                  # the player's column
@@ -33,6 +33,7 @@ LOOKS = {1: "square_01", 2: "square_02", 3: "square_03", 4: "square_04", 5: "squ
          18: "d_spikes_01", 19: "d_spikes_02", 20: "d_spikes_03", 21: "d_spikes_04", 41: "chain_01", 48: "d_cloud_01",
          49: "d_cloud_02", 50: "d_ball_01", 51: "d_ball_02", 52: "d_ball_03", 53: "d_ball_04", 54: "d_ball_05",
          60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01"}
+LOOKS.update({k: v for k, v in NEW.items() if k not in LOOKS})
 # other pictures that the game has for the same things. Levels use some of them a hundred times more
 # often than others, and new levels use ones that are in none of the levels here.
 SPIKES = {8: ("spike_01", "colorSpike_01", "gdh_spike_01", "iceSpike_01"), 39: ("spike_02", "colorSpike_02", "gdh_spike_02", "iceSpike_02"),
