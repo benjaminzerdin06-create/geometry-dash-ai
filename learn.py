@@ -33,6 +33,9 @@ class Experience:
         self.deaths = []                    # x, y of every crash
         self.safe = np.zeros((0, 3))        # x, y passed alive, and half the player's size there
         self.maybe = []                     # x, y, attempt of every unexpected throw
+        self.hard = 0.0                     # only from here on; before that there is a way that worked
+        self.harmless = []                  # where very low spikes turned out to be only decoration, see tame
+        self.known = 0, 0                   # how many pads and portals it knew when this attempt began
         self.most = MOST[0]                 # less when there would be no way through
         self.pads = []                      # jump pads it noticed because it was thrown up
         self.floors = []                    # left, right, top of blocks it noticed because it stood on them
@@ -46,8 +49,37 @@ class Experience:
         near = (boxes[:, 0] <= HAZARD) & (boxes[:, 3] > x - 150) & (boxes[:, 1] < x + 350)
         return boxes[~(near & (self.rng.random(len(boxes)) < share))]
 
+    def tiny(self, boxes):
+        """The very low spikes. Real ones are higher, but decoration on the ground often looks like these."""
+        return (boxes[:, 0] == HAZARD) & (boxes[:, 4] - boxes[:, 2] < 8) & (boxes[:, 3] - boxes[:, 1] < 26)
+
+    def tame(self, boxes):
+        """Finds out whether the very low spikes of this level are only decoration.
+
+        They are when the player ran through several of them unharmed, and crashes at them are rare
+        or have another reason. boxes = the map of everything seen so far, without corrections.
+        """
+        low, died, lived, ran = self.tiny(boxes), 0, 0, []
+        tall = boxes[(boxes[:, 0] == HAZARD) & ~low]
+        for b in boxes[low]:
+            a, z = np.searchsorted(self.safe[:, 0], (b[1] - 8, b[3] + 8))
+            y, half = self.safe[a:z, 1], self.safe[a:z, 2]
+            if ((y - half + 2 < b[4]) & (y + half - 2 > b[2])).any():
+                lived += 1
+                ran.append(b[1])
+            elif any(b[1] - 22 < x < b[3] + 22 and y - 22 < b[4] and y + 22 > b[2] and not near(tall, x, y).any() for x, y in self.deaths):
+                died += 1
+        self.harmless = ran if lived >= 4 and lived >= died else []      # pits elsewhere can look the same
+        return lived, died
+
     def fix(self, boxes):
         """The map with everything the attempts have proved wrong taken out, and crashes added."""
+        if len(self.harmless):
+            # only around places where it ran over them, and not where it crashed
+            low = self.tiny(boxes) & (abs(boxes[:, 1:2] - np.array(self.harmless)[None]).min(1) < 400)
+            for x, y in self.deaths:
+                low &= (boxes[:, 1] > x + 25) | (boxes[:, 3] < x - 25) | (boxes[:, 2] > y + 25)
+            boxes = boxes[~low]
         out, there = boxes, boxes[boxes[:, 0] == SOLID]
         floors = [[SOLID, l, top - 14, r, top, 0, top - 7] for l, r, top in
                   self.floors + [(x // 30 * 30, x // 30 * 30 + 30, y - half) for x, y, half in self.stood]
@@ -97,7 +129,7 @@ class Experience:
             if self.puzzling(out, x, y):
                 # what it hit was in front of it, but how high that reaches is a guess: when that
                 # leaves no way through, only heights close to this one are forbidden
-                tall = 2.5 * self.most - 9
+                tall = 2.5 * (self.most if x >= self.hard else MOST[0]) - 9
                 mark = [HAZARD, x + 8, y - tall, x + 14, y + tall, 0, y]
                 if not self.passed(mark):
                     new.append(mark)
@@ -117,10 +149,12 @@ class Experience:
                 out[small, 3] += 3
                 out[close, 4] += 3
                 out[close, 2] -= 3
+        new += [m for m in self.repeated() if self.most or m[1] < self.hard]
         if out is not plain:                    # but only so far, and never closing a way that worked
             grown = (out[:, 0] == HAZARD) & (plain[:, 0] == HAZARD)
-            out[grown, 1:3] = np.maximum(out[grown, 1:3], plain[grown, 1:3] - self.most)
-            out[grown, 3:5] = np.minimum(out[grown, 3:5], plain[grown, 3:5] + self.most)
+            most = np.where(plain[grown, 1:2] >= self.hard, self.most, MOST[0])
+            out[grown, 1:3] = np.maximum(out[grown, 1:3], plain[grown, 1:3] - most)
+            out[grown, 3:5] = np.minimum(out[grown, 3:5], plain[grown, 3:5] + most)
             for i in np.nonzero((out != plain).any(1))[0]:
                 if self.passed(out[i]):
                     out[i] = plain[i]
@@ -136,6 +170,26 @@ class Experience:
         a, z = np.searchsorted(self.safe[:, 0], (b[1] - 14, b[3] + 14))
         y, r = self.safe[a:z, 1], self.safe[a:z, 2] - 1
         return bool(((y + r > b[2]) & (y - r < b[4])).any())
+
+    def repeated(self):
+        """Places where it crashed at least twice, as something deadly, whatever the map shows there.
+
+        Where a crash was noticed differs by some 25 units, so some of these attempts seem to have
+        survived where others crashed. Only getting further than all of them counts as passing.
+        """
+        marks, left = [], sorted(self.deaths)
+        while left:
+            x, y = left[0]
+            group = [d for d in left if d[0] < x + 26 and abs(d[1] - y) < 26]
+            left = [d for d in left if d not in group]
+            if len(group) < 2:
+                continue
+            x, y = np.median(group, 0)
+            tall, last = min(2 + 2 * len(group), 10), max(d[0] for d in group) + 4
+            a, z = np.searchsorted(self.safe[:, 0], (last, last + 20))
+            if not (abs(self.safe[a:z, 1] - y) < tall + 8).any():
+                marks.append([HAZARD, x + 8, y - tall, x + 14, y + tall, 0, y])
+        return marks
 
     def puzzling(self, boxes, x, y):
         """True for a crash that nothing on the map explains, at a place never passed alive."""
@@ -198,6 +252,24 @@ class Experience:
             return
         if not any(p[5] == action and abs(p[1] - gate[1]) < 60 for p in self.portals):
             self.portals.append([float(v) for v in gate])
+
+    def unbelieve(self, x):
+        """Forgets what this attempt noticed from just before its crash at x on.
+
+        The pieces of an exploding player fly up, which looks like being thrown by a jump pad.
+        Call it before the crash is added.
+        """
+        n, late = len(self.deaths), x - 30
+        self.maybe = [q for q in self.maybe if q[2] != n or q[0] < late]
+        self.turns = [t for t in self.turns if t[3] != n or t[0] < late]
+        self.stood = [q for q in self.stood if q[0] < late]
+        pads, portals = self.known
+        self.pads = self.pads[:pads] + [p for p in self.pads[pads:] if p[3] < late + 25]
+        self.portals = self.portals[:portals] + [p for p in self.portals[portals:] if p[1] < late]
+
+    def begin(self):
+        """A new attempt: remembers what was known before it."""
+        self.known = len(self.pads), len(self.portals)
 
     def add(self, path, crashed):
         """path: x, y and half the player's size for every step of an attempt."""

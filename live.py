@@ -426,6 +426,9 @@ def careful(boxes, sure, end):
             return
 
 
+HARD = 900          # how far before the furthest crash it may pass things more closely, when it finds no other way
+
+
 def turn_back(whole, best, boxes, far, more, most=2000):
     """How far before a crash it has to start doing something else.
 
@@ -508,6 +511,7 @@ def scout(name, crashes, found, jobs):
         exp, whole, best, far, stuck = job
         known = sh.map().part(0, far + 330)
         raw, back = (known.boxes(), known.boxes(True)), None
+        exp.hard = far - HARD
         for exp.most in MOST:               # as careful as possible, but there must be a way
             known = exp.fix(raw[0]), exp.fix(raw[1])
             back = turn_back(whole, best, known[0], far, stuck % 6, 2000 if exp.most == MOST[-1] else 800)
@@ -603,6 +607,7 @@ def planner(name, seed, log, memory, crashes, found):
                 paths.append(path)
                 if len(path) > 8:
                     before, last_x = copy.deepcopy(exp), path[-1, 0]
+                    exp.unbelieve(x)
                     for at in lifted:           # the height was wrong until there
                         path = path[(path[:, 0] < at - 300) | (path[:, 0] > at + 30)]
                     if len(path):               # without its end, where it crashed is not certain
@@ -614,6 +619,7 @@ def planner(name, seed, log, memory, crashes, found):
                                 last_y = body.forward(at, sh.press, boxes, lo, hi, body.s.copy())[Y]
                             path = np.vstack([path, (x, last_y, path[-1, 2])])
                         exp.add(path, sure)     # only real sightings: a line between them could cut a corner
+                    exp.tame(level.part(0, max(x, far) + 330).boxes())
                     weak = x < far - 300        # what worked once passes something too closely: plan it again
                     if weak:                    # twice at the same place: do not repeat it there, and begin earlier every time
                         again.append(x)
@@ -640,7 +646,7 @@ def planner(name, seed, log, memory, crashes, found):
             while not found.empty():                    # the scout has looked for a way past the crash
                 new_far, most, way = found.get()
                 if new_far == far:
-                    exp.most, back = most, way
+                    exp.most, exp.hard, back = most, far - HARD, way
             # repeating what worked is the most reliable; when that stays stuck, try a whole new route
             if (weak or stuck % 3 == 2 or n[D_GOOD]) and n[D_NEW] != used and n[D_NEW] % 2 == 0 and n[D_NEW] > 0 and n[ATTEMPT] == tries \
                     and n[D_END] > far - 50:
@@ -650,6 +656,7 @@ def planner(name, seed, log, memory, crashes, found):
                 time.sleep(0.002)
                 continue
             tries, body, last = n[ATTEMPT], Body(sh.did, sh.want), 0
+            exp.begin()
             misses, ms, plans, late, saves, slow, hurry = [], [], 0, 0, 0, [], False
             lifted, n[LIFTED] = [], 0
             needs, calm = [], []                        # frames that the last quick plans took, and the others
@@ -950,6 +957,30 @@ class Cut:
         return size > 3e5 and (e * old).sum() < 0.45 * size
 
 
+def strip(frame):
+    """The small grey part of a picture that stopped_at compares: right of the player, above the floor."""
+    return cv2.cvtColor(cv2.resize(frame[300:660, 680:, :3], (300, 180), interpolation=cv2.INTER_AREA), cv2.COLOR_BGR2GRAY)
+
+
+def stopped_at(views, place):
+    """Where the level really stopped, looking back after a crash was noticed at place.
+
+    views = places and strips of the last pictures. Measures how far every picture moved on, which is
+    exact, but too slow to do all the time. Returns place itself when it is not clear.
+    """
+    views = [v for v in views if v[0] > place - 260]
+    if len(views) < 8:
+        return place
+    size = views[0][1].shape[::-1]
+    fade, x = cv2.createHanningWindow(size, cv2.CV_32F), np.array([v[0] for v in views])
+    moved = [abs(cv2.phaseCorrelate(a[1].astype(np.float32), b[1].astype(np.float32), fade)[0][0]) / PX * 2 for a, b in zip(views, views[1:])]
+    still = np.array(moved) < 0.3 * np.diff(x)
+    for j in range(len(still) - 4):
+        if still[j:j + 5].mean() >= 0.8 and still[j:].mean() > 0.7:
+            return min(x[j], place) if place - x[j] < 170 else place
+    return place
+
+
 def develop(folder, attempt, film):
     """Writes the pictures before a crash to files."""
     Path(folder).mkdir(parents=True, exist_ok=True)
@@ -1006,7 +1037,7 @@ def main():
         eyes, keys = Sight(*win32gui.ClientToScreen(win, (0, 0))), Keys()
     eyes.start()
     done, begin, tries = [], time.perf_counter(), 0
-    trail, ends, film = [], [], deque(maxlen=120)
+    trail, ends, film, views = [], [], deque(maxlen=120), deque(maxlen=60)
     try:
         while n[READY] + n[READY2] < 2:
             check()
@@ -1083,6 +1114,7 @@ def main():
                         break
                     n[ZERO], n[ALIVE], n[ATTEMPT] = start - START / SPEED, 1, tries
                     dead, start, seen_at, start_at, froze = False, None, t, t, None
+                    views.clear()
                     scroll, helm.t = Scroll(), None
                     quiet = t
                 elif t - quiet > 8:
@@ -1102,6 +1134,8 @@ def main():
                     half = upright(half, spot[0]) if spot else None
                     if half is None and row is not None:
                         half = np.zeros((360, 640, 3), np.uint8)        # only the player's row can be used
+                if len(trail) % 2:
+                    views.append((x, strip(frame)))
                 if a.film and len(trail) % 2:
                     film.append((x, cv2.resize(frame[..., :3], (640, 360), interpolation=cv2.INTER_AREA)))
                 if half is not None:
@@ -1113,6 +1147,7 @@ def main():
                 if (stopped and t - start_at > 0.4) or t - seen_at > 0.45:
                     if stopped:
                         good = min(good, (stopped - n[ZERO]) * SPEED)
+                    good = stopped_at(views, good)
                     ends.append((round(good), round(x), bool(stopped)))
                     keys.set(False)
                     dead, quiet, turn, eyes.small = True, t, Turn(eyes), False

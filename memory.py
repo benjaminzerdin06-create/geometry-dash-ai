@@ -170,6 +170,10 @@ class Map:
             some = np.isin(lab, names).astype(np.uint8)
             if kind != HAZARD:                          # join the parts of one object
                 some = cv2.morphologyEx(some, cv2.MORPH_CLOSE, np.ones((5, 3), np.uint8))
+            if kind == HAZARD:                          # a small spike is often seen only faintly, apart from its middle
+                share = np.exp(self.sum[..., HAZARD + 1] / np.maximum(self.seen, 1)) if not sure else None
+                if share is not None:
+                    some = faint(some, share, lab)
             n, which, stat, mid = cv2.connectedComponentsWithStats(some, connectivity=8)
             for j, ((l, d, ww, hh, area), (cx, cy)) in enumerate(zip(stat[1:], mid[1:]), 1):
                 if area < least * (2 if sure and kind != PAD else 1) or (sure and kind == HAZARD and min(ww, hh) < 2):
@@ -249,6 +253,22 @@ class Map:
         out = np.array(rows, np.float64).reshape(-1, 7)
         out[:, [1, 3]] += self.begin
         return out
+
+
+def faint(some, share, lab):
+    """Adds the squares around a tiny spot of a spike that might belong to it too.
+
+    some = where spikes are; share = how much every square looks like one; lab = its label.
+    """
+    _, which, stat, _ = cv2.connectedComponentsWithStats(some, connectivity=8)
+    for j, (l, d, ww, hh, area) in enumerate(stat[1:], 1):
+        if area >= 3:
+            continue
+        a, b, l0, r0 = max(d - 1, 0), d + hh + 1, max(l - 1, 0), l + ww + 1
+        more = (share[a:b, l0:r0] > 0.18) & (lab[a:b, l0:r0] == 0) & (some[a:b, l0:r0] == 0)
+        if area + more.sum() >= 5:
+            some[a:b, l0:r0][more] = 1
+    return some
 
 
 def sides(line, a, b, n):
