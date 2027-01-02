@@ -36,7 +36,7 @@ from levels import PAD, PORTAL, SOLID
 from memory import CELL, HIGH, Map
 from see import NAMES
 from speed import Found
-from sim import (BEGIN, BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, RATE, SHIP, SMALL, SPEED, SPREAD, UFO, USED, WAVE, VY, Y, doom, glide, index,
+from sim import (BEGIN, BALL, CEIL, CUBE, FLIP, FLOOR, FRAME, GRAVITY, GROUND, HELD, HZ, K, MODE, NS, RATE, SHIP, SMALL, SPEED, SPREAD, UFO, USED, WAS1, WAS2, WAVE, VY, Y, doom, glide, index,
                  chase, plan, retrace, start_state, steer, step, sturdiness, trace)
 
 LENGTH = 40000                  # units of level that fit in the map
@@ -178,7 +178,7 @@ class Body:
         self.guess = []                 # step, height by physics alone, height seen
         self.states = []                # x, height, vertical speed, mode, upside down, small
         self.whole = []                 # x and everything the simulator knows about the player there
-        self.last = None                # the last pad, ring or portal that it used
+        self.last = []                  # the last pads, rings and portals that it used, newest first
         self.gate = None                # the last portal
         self.asked = 0                  # step when it last checked if it moves the way it thinks
         self.since = 0                  # step since when it moves this way
@@ -247,10 +247,10 @@ class Body:
 
     def renumber(self, boxes):
         """The map is cut out anew for every picture, so what the player used last has another number now."""
-        self.s[USED] = -1
-        if self.last is not None:
-            i = np.nonzero((boxes[:, 0] == self.last[0]) & (abs(boxes[:, 1:3] - self.last[1:3]) < 10).all(1))[0]
-            self.s[USED] = i[0] if len(i) else -1
+        self.s[[USED, WAS1, WAS2]] = -1
+        for c, b in zip((USED, WAS1, WAS2), self.last):
+            i = np.nonzero((boxes[:, 0] == b[0]) & (abs(boxes[:, 1:3] - b[1:3]) < 10).all(1))[0]
+            self.s[c] = i[0] if len(i) else -1
 
     def stands(self, ys, up, boxes):
         """1 if it stands somewhere. At the top of a jump the height hardly changes for a moment either."""
@@ -303,7 +303,7 @@ class Body:
                 end[CEIL] = end[FLOOR] + tall
         else:
             end[FLOOR], end[CEIL] = s[FLOOR], s[CEIL]
-        end[USED] = s[USED]
+        end[[USED, WAS1, WAS2]] = s[[USED, WAS1, WAS2]]
         s[:] = end
         self.odd, self.since = 0, k - 75
         return True
@@ -340,6 +340,7 @@ class Body:
         """Moves on to step k, where the player was seen at height y."""
         self.renumber(boxes)
         s = self.s
+        was = s[USED]
         way = s[MODE], s[FLIP], s[SMALL]
         self.forward(k, press, boxes, lo, hi)
         self.k = k
@@ -347,9 +348,11 @@ class Body:
             self.since = k
         if way[0] != s[MODE]:
             self.entered = self.x
-        if s[USED] >= 0:
-            self.last = boxes[int(s[USED])].copy()
-            self.gate = self.last if self.last[0] == PORTAL else self.gate
+        if s[USED] != was:
+            new = [boxes[int(s[c])].copy() for c in (USED, WAS1, WAS2) if s[c] >= 0]
+            self.last = (new + [b for b in self.last if not any((b == q).all() for q in new)])[:3]
+        if self.last and self.last[0][0] == PORTAL:
+            self.gate = self.last[0]
         half = 9.0 if s[SMALL] else 15.0
         self.path.append((self.x, y, half))
         self.seen = (self.seen + [(k, y)])[-14:]
@@ -461,7 +464,8 @@ def turn_back(whole, best, boxes, far, more, most=2000):
         first = -(-k // FRAME)
         on = np.nonzero((boxes[:, 0] == PAD) & (abs((boxes[:, 1] + boxes[:, 3]) / 2 - xs[i]) < 28) & (boxes[:, 2] <= s[Y] + 15)
                         & (boxes[:, 4] >= s[Y] - 15))[0]
-        s[USED] = on[0] if len(on) else -1                  # this map has other numbers than the one it had then
+        s[[USED, WAS1, WAS2]] = -1                          # this map has other numbers than the one it had then
+        s[[USED, WAS1, WAS2][:len(on)]] = on[:3]
         lo, hi = index(boxes, far + 400, max(xs[i] - 200, 0))
         for j in range(k, first * FRAME):                   # plans begin at a whole frame
             step(s, (j + 1) * SPEED / HZ, int(best[max(j - SPREAD, 0) // FRAME]), boxes, lo, hi)

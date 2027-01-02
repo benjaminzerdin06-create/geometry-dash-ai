@@ -98,8 +98,9 @@ class Eyes(threading.Thread):
             rows = np.nonzero(amount > wide)[0]
             if not len(rows):
                 continue
-            # the biggest unbroken group of rows is the player
-            parts = np.split(rows, np.nonzero(np.diff(rows) > 12)[0] + 1)
+            # the biggest unbroken group of rows is the player. In a ship that flies level there are 12
+            # rows without green between the rider and the ship, and both together are the player.
+            parts = np.split(rows, np.nonzero(np.diff(rows) > 18)[0] + 1)
             if wide == 3 and not self.small:    # the pieces after a crash are small too: be strict
                 if found:
                     break

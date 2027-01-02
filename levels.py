@@ -14,8 +14,8 @@ GAME = Path(r"X:\Steam\steamapps\common\Geometry Dash")
 
 ONLINE = Path(__file__).parent / "data" / "online"     # filled by online.py
 
-SOLID, HAZARD, PORTAL, PAD, ORB = range(5)
-LABELS = ["solid", "hazard", "portal", "pad", "orb"]
+SOLID, HAZARD, PORTAL, PAD, ORB, COIN = range(6)
+LABELS = ["solid", "hazard", "portal", "pad", "orb", "coin"]
 
 # id: (label, width, height, y offset of the hitbox, action)
 # Actions: portals 0 cube, 1 ship, 2 ball, 3 UFO, 4 wave, 10 normal gravity, 11 flipped gravity, 20 normal size, 21 small.
@@ -51,11 +51,13 @@ OBJECTS[67] = (PAD, 25, 6, 0, 2)
 OBJECTS[36] = (ORB, 36, 36, 0, 0)
 OBJECTS[141] = (ORB, 36, 36, 0, 1)
 OBJECTS[84] = (ORB, 36, 36, 0, 2)
+for i in (142, 1329):                # the secret coins, and the coins in levels by other players
+    OBJECTS[i] = (COIN, 30, 30, 0, 0)
 
-# Known to be decoration, colour changes, coins or mirror portals.
+# Known to be decoration, colour changes or mirror portals.
 IGNORED = {5, 73, 94, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 41,
            45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 104, 105, 106,
-           107, 142}
+           107}
 
 
 # ramps: number -> width, height. Unturned, they rise to the right.
@@ -196,5 +198,5 @@ class Level:
 if __name__ == "__main__":
     for n in range(1, 11):
         lv = Level(n)
-        count = {LABELS[k]: int((lv.boxes[:, 0] == k).sum()) for k in range(5)}
+        count = {LABELS[k]: int((lv.boxes[:, 0] == k).sum()) for k in range(6)}
         print(n, count, "unknown:", {k: len(v) for k, v in sorted(lv.unknown.items())})

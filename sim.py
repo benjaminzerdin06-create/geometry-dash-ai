@@ -23,8 +23,8 @@ GRAVITY, JUMP = 0.958199, 11.180032
 CUBE, SHIP, BALL, UFO, WAVE = 0, 1, 2, 3, 4
 CLIMB = SPEED / HZ / K          # the wave goes up or down as fast as it goes forward (small: twice that)
 # state columns
-Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL, RATE = range(14)
-NS = 14
+Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL, RATE, COINS, LAST, WAS1, WAS2 = range(18)
+NS = 18                         # COINS: how many it has taken; LAST: the box of the last one; WAS1, WAS2: what it used before USED
 SPEEDS = np.array([251.16, 311.58, 387.42, 468.0, 576.0])       # of the speed portals, units a second
 MODE1, SMALL1, Y1 = int(BEGIN[0]), BEGIN[1], BEGIN[3]
 GROUND1, CEIL1 = (1.0, 1e9) if MODE1 == CUBE else (0.0, 240.0 if MODE1 == BALL else 300.0)
@@ -43,7 +43,7 @@ SKY = 30.0                      # cost of a frame of falling up past everything 
 def start_state():
     s = np.zeros(NS)
     s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = Y1, GROUND1, CEIL1, -1, 99
-    s[MODE], s[SMALL], s[RATE] = MODE1, SMALL1, 1.0
+    s[MODE], s[SMALL], s[RATE], s[LAST], s[WAS1], s[WAS2] = MODE1, SMALL1, 1.0, -1, -1, -1
     return s
 
 
@@ -82,6 +82,12 @@ def flown(v, press, mode, small):
     else:
         v += thrust(v, press) / light
     return min(max(v, -0.8 * top), top)
+
+
+@njit(cache=True)
+def spent(s, i):
+    """Pads, rings and portals work only once, also when another one came in between."""
+    return s[USED] == i or s[WAS1] == i or s[WAS2] == i
 
 
 @njit(cache=True)
@@ -184,16 +190,23 @@ def step(s, x, press, boxes, lo, hi):
             near = min(near, max(max(b - (y + half), (y - half) - t), 0.5))   # keep off the fronts of walls
         if x + wide <= l or x - wide >= r or y + half < b or y - half > t:
             continue
+        if kind == 5:
+            if s[LAST] != i:
+                s[LAST] = i
+                s[COINS] += 1
+            continue
         if kind == 0:           # solid: land on it, or crash into its side
             slack, core, deep = 10.0, 0.3 * half, 0.3 * wide
             top = y - half >= t - slack and s[VY] <= 0
             bottom = y + half <= b + slack and s[VY] >= 0
             if top and (mode != CUBE or not s[FLIP]):
+                near = min(near, slack + 1 - (t - y + half))       # a bit lower and it would hit the side
                 y = t + half
                 s[VY] = 0
                 if not s[FLIP]:
                     s[GROUND] = 1
             elif bottom and (mode != CUBE or s[FLIP]):
+                near = min(near, slack + 1 - (y + half - b))
                 y = b - half
                 s[VY] = 0
                 if s[FLIP]:
@@ -206,9 +219,9 @@ def step(s, x, press, boxes, lo, hi):
                 s[RATE] = rate = SPEEDS[act - 30] / SPEED
                 wide = half / rate
                 continue
-            if s[USED] == i:
+            if spent(s, i):
                 continue
-            s[USED] = i
+            s[WAS2], s[WAS1], s[USED] = s[WAS1], s[USED], i
             if act >= 20:
                 s[SMALL] = 1.0 if act == 21 else 0.0
                 small = act == 21
@@ -236,9 +249,9 @@ def step(s, x, press, boxes, lo, hi):
                     s[FLOOR] = max(0.0, base)
                     s[CEIL] = s[FLOOR] + tall
         else:                   # pads fire on touch, orbs on a fresh press
-            if s[USED] == i or (kind == 4 and not s[FRESH]):
+            if spent(s, i) or (kind == 4 and not s[FRESH]):
                 continue
-            s[USED] = i
+            s[WAS2], s[WAS1], s[USED] = s[WAS1], s[USED], i
             if kind == 4:
                 s[FIRED] = 0
             s[FRESH] = 0
@@ -368,7 +381,7 @@ def roofs(boxes, x, end):
     Where there are no blocks it should stay near the rings and portals.
     """
     out = np.full(int(end // CELL) + 3, 1e9)
-    solid = boxes[(boxes[:, 0] != 1) & (boxes[:, 3] > x - 200) & (boxes[:, 1] < end + 430)][:, :5].copy()
+    solid = boxes[(boxes[:, 0] != 1) & (boxes[:, 0] != 5) & (boxes[:, 3] > x - 200) & (boxes[:, 1] < end + 430)][:, :5].copy()
     other = solid[:, 0] != 0
     solid[other, 2] = (solid[other, 2] + solid[other, 4]) / 2 + 35
     for c in range(max(int(x // CELL), 0), len(out)):
@@ -479,6 +492,7 @@ def retrace(ks, ys, mode, flip, keys, boxes, lo, hi, small=0.0, rate=1.0):
             s = np.zeros(NS)
             s[Y], s[VY], s[MODE], s[FLIP] = ys[0], middle + i * wide, mode, flip
             s[CEIL], s[USED], s[SINCE], s[HELD], s[SMALL], s[RATE] = 1e9, -1, 99, keys[0], small, rate
+            s[LAST] = s[WAS1] = s[WAS2] = -1
             off, j = 0.0, 1
             for k in range(int(ks[0]), int(ks[-1])):
                 if step(s, (k + 1) * SPEED / HZ, int(keys[k - int(ks[0])]), boxes, lo, hi) <= 0:
@@ -540,7 +554,7 @@ def fly(presses, want, shifts, noise, lag, boxes, lo, hi):
     are steered using late, noisy height readings. Returns the x reached."""
     s = np.zeros(NS)
     s[Y], s[GROUND], s[CEIL], s[USED], s[SINCE] = Y1, GROUND1, CEIL1, -1, 99
-    s[MODE], s[SMALL], s[RATE] = MODE1, SMALL1, 1.0
+    s[MODE], s[SMALL], s[RATE], s[LAST], s[WAS1], s[WAS2] = MODE1, SMALL1, 1.0, -1, -1, -1
     x, now, change = 0.0, 0, 0
     n = len(presses) * FRAME
     ys, vs = np.zeros(n + 1), np.zeros(n + 1)
