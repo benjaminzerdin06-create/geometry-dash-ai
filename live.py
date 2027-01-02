@@ -96,6 +96,12 @@ def planned(want, x):
     return float(a[0] + (b[0] - a[0]) * (i - int(i)))
 
 
+def falls_up(want, x):
+    """Whether the player should be falling upwards at x: the camera follows it differently then."""
+    i = int((x / SPEED * HZ + 1 - SPREAD) / FRAME - 1)
+    return 0 <= i < FRAMES and bool(want[i, 4] and want[i, 3])
+
+
 def apart(want, i, y, frames=3):
     """How far height y is from the path around frame i.
 
@@ -132,6 +138,7 @@ def seer(name, eyes):
         if x < 0:
             continue
         place = float(level.clock.to_x(x))
+        cam.flip = falls_up(sh.want, x)
         if not pic.any():                       # the picture turns around: the camera moves on meanwhile
             n[S_FLOOR] = cam.coast(x, row, planned(sh.want, x))
             continue

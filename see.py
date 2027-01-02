@@ -9,11 +9,11 @@ import numpy as np
 
 NAMES = ["empty", "solid", "hazard", "cube portal", "ship portal", "ball portal", "normal gravity",
          "flipped gravity", "yellow pad", "pink pad", "blue pad", "yellow orb", "pink orb", "blue orb",
-         "UFO portal", "normal size", "small size", "wave portal", "brick", "half speed", "normal speed", "double speed", "triple speed", "fourfold speed"]
+         "UFO portal", "normal size", "small size", "wave portal", "brick", "half speed", "normal speed", "double speed", "triple speed", "fourfold speed", "coin"]
 # label -> (what it is for the planner, its action)
 KINDS = {1: (0, 0), 2: (1, 0), 3: (2, 0), 4: (2, 1), 5: (2, 2), 6: (2, 10), 7: (2, 11),
          8: (3, 0), 9: (3, 1), 10: (3, 2), 11: (4, 0), 12: (4, 1), 13: (4, 2),
-         14: (2, 3), 15: (2, 20), 16: (2, 21), 17: (2, 4), 18: (0, 1), 19: (2, 30), 20: (2, 31), 21: (2, 32), 22: (2, 33), 23: (2, 34)}
+         14: (2, 3), 15: (2, 20), 16: (2, 21), 17: (2, 4), 18: (0, 1), 19: (2, 30), 20: (2, 31), 21: (2, 32), 22: (2, 33), 23: (2, 34), 24: (5, 0)}
 LABEL = {v: k for k, v in KINDS.items()}
 W, H = 228, 128                 # size the picture is shrunk to: one pixel is 2.5 units
 UNIT = W * 2.25 / 1280          # pixels per game unit in the small picture
@@ -39,9 +39,13 @@ def truth(boxes, x, floor):
     ux = x + (COLS + 0.5 - PLAYER) / UNIT
     uy = (floor * H / 720 - ROWS - 0.5) / UNIT
     near = boxes[(boxes[:, 3] > ux[0] - 20) & (boxes[:, 1] < ux[-1] + 20)]
-    for kind in (3, 4, 2, 0, 1):                    # dangerous things are drawn last
-        for b in near[near[:, 0] == kind]:
+    for kind in (5, 3, 4, 2, 0, 1):                    # dangerous things are drawn last
+        for b in near[(near[:, 0] == kind) & (near[:, 5] < 50)]:        # from 50 on: portals for a second player, they have no label yet
             l, d, r, u = b[1:5]
+            if kind == 1 and b[5] == 1:             # a round one
+                away = ((uy[:, None] - (d + u) / 2) / (u - d)) ** 2 + ((ux - (l + r) / 2) / (r - l)) ** 2
+                out[away < 0.25] = LABEL[1, 0]
+                continue
             if kind == 1:                           # tiny hitboxes: mark a little more
                 l, r, d, u = l - 3, r + 3, d - 2, u + 2
             elif kind == 3:

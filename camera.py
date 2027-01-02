@@ -90,6 +90,12 @@ class Camera:
         self.gap = False            # the last pictures showed nothing because the picture turned around
         self.stood = None           # since where the player stands still at the bottom of the screen
         self.blind = False          # nothing to see: the height comes from the planned jump
+        self.flip = False           # the player falls upwards: then the rows where the camera moves are turned over
+
+    def push(self, row):
+        """How far the floor has to move down the screen for a player in this row, by the camera's own rule."""
+        top, bottom = (720 - BOTTOM, 720 - TOP) if self.flip else (TOP, BOTTOM)
+        return max(top - row, 0) - max(row - bottom, 0)
 
     def see(self, half, x, row=None, height=None, clock=None):
         """Takes the next half-size picture and the player's position; returns the floor's row.
@@ -135,7 +141,7 @@ class Camera:
                 self.floor += me[0] - self.me[0] + 2.25 * (me[1] - self.me[1])
                 follow = self.rule[0]
                 if self.rule[1] is not None:        # something unplanned may have happened
-                    push = max(TOP - me[0], 0) - max(me[0] - BOTTOM, 0)
+                    push = self.push(me[0])
                     follow = max(follow + push * (1 - (1 - 1 / SLOW) ** ((u - self.rule[1]) / 5.19)), REST)
                     if abs(self.floor - follow) > DOUBT:
                         self.floor = follow
@@ -200,13 +206,13 @@ class Camera:
         """The floor's row at x, by the camera's own rule, if the player went on as in the last picture."""
         if self.last is None or x <= self.last[0]:
             return max(self.base + self.way, REST)
-        push = max(TOP - self.last[1], 0) - max(self.last[1] - BOTTOM, 0)
+        push = self.push(self.last[1])
         return max(self.base + self.way + push * (1 - (1 - 1 / SLOW) ** ((x - self.last[0]) / 5.19)), REST)
 
     def follow(self, x, row):
         """Moves on to x by the camera's own rule."""
         if self.last is not None and x > self.last[0]:
-            push = np.mean([max(TOP - r, 0) - max(r - BOTTOM, 0) for r in (self.last[1], row)])
+            push = np.mean([self.push(r) for r in (self.last[1], row)])
             self.way += push * (1 - (1 - 1 / SLOW) ** ((x - self.last[0]) / 5.19))
         self.last = (x, row)
 

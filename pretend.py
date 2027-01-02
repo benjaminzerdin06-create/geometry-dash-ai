@@ -19,7 +19,7 @@ from speed import Clock
 
 from camera import FIRST
 from turn import ME
-from sim import CUBE, BALL, FLOOR, HZ, MODE, SMALL, SPEED, Y, index, start_state, step
+from sim import CUBE, BALL, FLIP, FLOOR, HZ, MODE, SMALL, SPEED, Y, index, start_state, step
 
 REST = 514.7                    # the floor's row when the camera is down
 TOP, BOTTOM = 200, 450          # rows between which the camera keeps a cube (measured in recordings)
@@ -39,7 +39,8 @@ class Camera:
     def move(self, s):
         if s[MODE] == CUBE:
             row = self.floor - s[Y] * 2.25
-            want = max(self.floor + max(TOP - row, 0) - max(row - BOTTOM, 0), REST)
+            top, bottom = (720 - BOTTOM, 720 - TOP) if s[FLIP] else (TOP, BOTTOM)       # turned over when it falls up
+            want = max(self.floor + max(top - row, 0) - max(row - bottom, 0), REST)
             self.floor += (want - self.floor) / 10
         else:
             want = (628 if s[MODE] == BALL else 697.5) + s[FLOOR] * 2.25

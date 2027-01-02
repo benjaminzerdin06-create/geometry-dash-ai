@@ -10,13 +10,24 @@ from levels import PORTAL
 from sim import SPEED, SPEEDS
 
 
+def table(boxes):
+    """Boxes as rows of numbers, also when there are none."""
+    b = np.asarray(boxes, np.float64)
+    return b if b.ndim == 2 and b.shape[1] >= 7 else b.reshape(-1, 7)
+
+
+def speedy(boxes):
+    """Which of them are speed portals."""
+    return (boxes[:, 0] == PORTAL) & (boxes[:, 5] >= 30) & (boxes[:, 5] < 50)
+
+
 class Clock:
     """Turns places (x) into time units (u) and back. boxes = a map in places, with its speed portals."""
 
     def __init__(self, boxes=(), half=15.0):
         self.x, self.u, self.v = [0.0], [0.0], [SPEED]
-        b = np.asarray(boxes, np.float64).reshape(-1, 7)
-        for q in b[(b[:, 0] == PORTAL) & (b[:, 5] >= 30)]:
+        b = table(boxes)
+        for q in b[speedy(b)]:
             at, v = max(q[1] - half, self.x[-1]), SPEEDS[int(q[5]) - 30]
             if v != self.v[-1]:
                 self.u.append(self.to_u(at))
@@ -40,19 +51,33 @@ class Clock:
 
     def boxes(self, b):
         """A map in time units. Its speed portals reach from the bottom to the top, so that no one misses them."""
-        b = np.asarray(b, np.float64).reshape(-1, 7)
-        speedy = (b[:, 0] == PORTAL) & (b[:, 5] >= 30)
+        b = table(b)
+        fast = speedy(b)
         if self.same:
-            return b[~speedy] if speedy.any() else b
-        out = b[~speedy].copy()
+            return self._kept(b, ~fast) if fast.any() else b
+        out = self._kept(b, ~fast)
         if not len(out):
             return out
         first, last = self.to_x(out[0, 1]) - 400, out[:, 3].max() + 400
-        out[:, 1], out[:, 3] = self.to_u(out[:, 1]), self.to_u(out[:, 3])
-        tall = [(PORTAL, u, -1e4, u + 30, 1e4, 30 + int(np.abs(SPEEDS - v).argmin()), 0)
-                for x, u, v in zip(self.x[1:], self.u[1:], self.v[1:]) if first <= x <= last]
-        out = np.vstack([out, np.array(tall).reshape(-1, 7)])
-        return out[np.argsort(out[:, 1], kind="stable")]
+        across = [1, 3] if b.shape[1] == 7 else [1, 3, 7, 8]
+        out[:, across] = self.to_u(out[:, across])
+        tall = np.zeros((0, b.shape[1]))
+        for x, u, v in zip(self.x[1:], self.u[1:], self.v[1:]):
+            if first <= x <= last:
+                row = (PORTAL, u, -1e4, u + 30, 1e4, 30 + int(np.abs(SPEEDS - v).argmin()), 0, -1e9, 1e9, len(out) + len(tall))
+                tall = np.vstack([tall, row[:b.shape[1]]])
+        out = np.vstack([out, tall])
+        return self._kept(out, np.argsort(out[:, 1], kind="stable"))
+
+    @staticmethod
+    def _kept(b, which):
+        """Some of the boxes, or all in another order. Their last column has the number of another box: that stays right."""
+        out = b[which].copy()
+        if b.shape[1] > 9:
+            new = np.zeros(len(b))
+            new[np.arange(len(b))[which]] = np.arange(len(out))
+            out[:, 9] = new[out[:, 9].astype(int)]
+        return out
 
 
 class Found(Clock):
@@ -84,7 +109,7 @@ class Found(Clock):
         """boxes = the map around the player in places, x = the player's place."""
         new = self.table.copy()
         new[new[:, 2] == 0] = 0
-        b = boxes[(boxes[:, 0] == PORTAL) & (boxes[:, 5] >= 30)]
+        b = boxes[speedy(boxes)]
         for q in b[b[:, 1] > x - 60]:
             at, v = q[1] - 15, SPEEDS[int(q[5]) - 30]
             if (abs(new[new[:, 1] > 0, 0] - at) < 60).any():        # one of several, or already passed

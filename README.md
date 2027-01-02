@@ -78,3 +78,15 @@ Two player-made levels were kept out of the training as a test:
 | Dreamland in the simulator, attempts needed | 8 to 10 | 3 to 5 |
 
 It has beaten one level in the real game that it never trained on: "Easy". The first try, knowing nothing about the level, got to 40%. It took about 45 crashes, and some of its code was fixed along the way. After every round `crashes.py` shows where it keeps failing.
+
+## The player that knows the map
+
+For the game's own levels there is a third program, which learns a level by heart and then plays it by looking at the screen:
+
+- `python drill.py 15 --save` learns level 15 in the simulation on all cores, with its coins (about a minute).
+- `python pilot.py 15 --exam 10 --rate 120 --workers 3` lets it play in the simulation, with a late screen and late keys.
+- `python teach_spot.py data/spot.pt FOLDER...` trains the small network that finds the player in the picture (`spot.py`). It
+  practises on recordings of the game with the player's icon drawn into them (`spot_art.py`).
+- `python real.py 15` plays it in the real game. F8 stops it.
+
+In the simulation it won 179 of 180 tries on levels 1 to 18. In the real game it has not finished a level yet.

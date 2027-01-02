@@ -16,7 +16,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from levels import GAME, HAZARD, NEW, OBJECTS, ORB, PAD, PORTAL, SOLID, Level, raw_objects, first_moves, placed
+from levels import COIN, GAME, HAZARD, NEW, OBJECTS, ORB, PAD, PORTAL, SOLID, Level, raw_objects, first_moves, placed
 
 PX = 1.125                      # pixels per unit in a half-size (640 x 360) picture
 ME = 469.5 / 2                  # the player's column
@@ -34,7 +34,7 @@ LOOKS = {1: "square_01", 2: "square_02", 3: "square_03", 4: "square_04", 5: "squ
          94: "black_05", 95: "black_06", 96: "black_07", 15: "rod_01", 16: "rod_02", 17: "rod_03",
          18: "d_spikes_01", 19: "d_spikes_02", 20: "d_spikes_03", 21: "d_spikes_04", 41: "chain_01", 48: "d_cloud_01",
          49: "d_cloud_02", 50: "d_ball_01", 51: "d_ball_02", 52: "d_ball_03", 53: "d_ball_04", 54: "d_ball_05",
-         60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01", 143: "brick_02",
+         60: "d_ball_06", 106: "d_link_01", 107: "d_wheel_01", 142: "secretCoin_01", 1329: "secretCoin_2_01", 143: "brick_02",
          200: "boost_01", 201: "boost_02", 202: "boost_03", 203: "boost_04", 1334: "boost_05"}
 LOOKS.update({k: v for k, v in NEW.items() if k not in LOOKS})
 # other pictures that the game has for the same things. Levels use some of them a hundred times more
@@ -153,6 +153,13 @@ def additions(rng, known, x, up):
                     part = np.zeros(near.shape[1])
                     part[:7] = SOLID, ox + 30 * i - 15, cy - 15, ox + 30 * i + 15, cy + 15, OBJECTS[kind][4], cy
                     boxes.append(part)
+    for _ in range(rng.integers(1, 4) if rng.random() < 0.4 else 0):        # coins: there are only three in a level
+        ox, oy = x + rng.uniform(-60, 330), up + rng.uniform(15, 270)
+        if free(ox - 15, oy - 15, ox + 15, oy + 15, 3):
+            items.append((ox, oy, int(rng.choice([k for k in (142, 1329) if k in LOOKS])), False, False, 0, 1.0))
+            part = np.zeros(near.shape[1])
+            part[:7] = COIN, ox - 15, oy - 15, ox + 15, oy + 15, 0, oy
+            boxes.append(part)
     for _ in range(rng.integers(1, 9)):
         what = rng.random()
         if what < 0.4:                          # a pad on a block or on the floor, sometimes several in a row
@@ -325,6 +332,11 @@ class Scene:
             if shrink:
                 size, fade = tuple(v * max(round(fade, 1), 0.1) for v in size) if isinstance(size, tuple) else size * max(round(fade, 1), 0.1), 1.0
             label = OBJECTS[kind][0] if kind in OBJECTS else -1
+            if label == COIN:                           # it turns round, and the ones of other players have two colours
+                look = name if kind == 142 or int(ox) % 2 else "secretCoin_2_b_01"
+                p, dx, dy = stamp(f"{look}_00{int(x / 20 + ox) % 4 + 1}", fx, fy, turn, size)
+                paste(canvas, p, c + dx, r + dy, None, fade)
+                continue
             if mask and kind in mask[0]:
                 names = mask[0][kind]
                 p, dx, dy = stamp(names[int(ox * 7 + oy * 13) // 30 % len(names)] + "_001", fx, fy, turn, size)
@@ -354,7 +366,7 @@ class Scene:
             if kind == 40:                              # its dark inside is a picture of its own
                 p, dx, dy = stamp(name + "_color_001", fx, fy, turn, big)
                 paste(canvas, p, c + dx, r + dy, np.zeros(3, np.float32), fade)
-            own = None if label >= PORTAL or kind == 142 else (tint if kind not in BEHIND or kind in (5, 73, 94) else shade * 1.6)
+            own = None if label >= PORTAL or kind in (142, 1329) else (tint if kind not in BEHIND or kind in (5, 73, 94) else shade * 1.6)
             behind, front = parts(kind)
             for part, more_turn, black in behind:
                 p, dx, dy = stamp(part, fx, fy, (turn + (-more_turn if fx != fy else more_turn)) % 360, big)

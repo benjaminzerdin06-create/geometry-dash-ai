@@ -41,13 +41,17 @@ class Stop(Exception):
 class Eyes(threading.Thread):
     """Grabs a strip of the window over and over and keeps the newest reading."""
 
-    def __init__(self, left, top):
+    def __init__(self, left, top, finder=None):
         super().__init__(daemon=True)
+        self.finder = finder             # the network of spot.py, or the colours below
         self.area = {"left": left, "top": top, "width": W, "height": H}
         self.on = True
         self.now = (0.0, None, None)     # time, player row, spike centre column
+        self.both = (0.0, None, None)    # time and both players' rows
         self.count = 0
+        self.second = None               # the second player's row, if there are two
         self.small = False               # the plan says that the player is a small one now
+        self.ufo = self.flip = False     # and that it is a UFO, and that it is upside down
         self.at = (0.0, 0.0)             # when and in which row the player was last seen
         self.frame = None
         self.still = 0.0                 # how long the picture has not been scrolling
@@ -64,7 +68,9 @@ class Eyes(threading.Thread):
                     f = f[:, ::-1]
                 self.frame = f
                 self.watch(t, f)
-                self.now = (t, self.player(f), self.spike(f))
+                row = self.player(f)
+                self.both = (t, row, self.second)
+                self.now = (t, row, self.spike(f))
                 self.count += 1
 
     def watch(self, t, f):
@@ -79,7 +85,10 @@ class Eyes(threading.Thread):
 
     def player(self, f):
         """The player's row, or None. Of several green things it takes the one closest to where it just was."""
-        found, now = self.greens(f), time.perf_counter()
+        if self.finder:
+            (row, self.second), _ = self.finder(f)
+            return row
+        found, now = self.saucer(f) if self.ufo else self.greens(f), time.perf_counter()
         if not found:
             return None
         if now - self.at[0] > 0.15:
@@ -88,6 +97,18 @@ class Eyes(threading.Thread):
             row = min(found, key=lambda v: (abs(v[1] - self.at[1]) > 45, v[2], abs(v[1] - self.at[1])))[1]
         self.at = now, row
         return row
+
+    def saucer(self, f):
+        """The same for a UFO. Its green parts are hard to tell from a green background, but it has a wide cyan band."""
+        p, size = f[:, 426:514].astype(np.int16), 0.6 if self.small else 1.0
+        cyan = (p[..., 0] > 235) & (p[..., 1] > 235) & (p[..., 2] < 40)
+        amount, found = cyan.sum(1), []
+        rows = np.nonzero(amount > 40 * size)[0]
+        for part in np.split(rows, np.nonzero(np.diff(rows) > 2)[0] + 1) if len(rows) else []:
+            if 5 * size <= len(part) <= 18 * size and amount[part].mean() < 84 * size:
+                middle = (part[0] + part[-1]) / 2
+                found.append((amount[part].sum(), middle + (4.7 if self.flip else -4.7) * size, self.small))
+        return found
 
     def greens(self, f):
         """Everything that could be the player: how much green it has, its row, and if it looks like a small one."""

@@ -2,7 +2,7 @@
 import cv2
 import numpy as np
 
-from levels import HAZARD, ORB, PAD, PORTAL, SOLID
+from levels import COIN, HAZARD, ORB, PAD, PORTAL, SOLID
 from see import COLS, H, KINDS, NAMES, PLAYER, ROWS, UNIT, patches, shrink
 
 CELL = 5                        # units per map square
@@ -10,8 +10,8 @@ HIGH = 264                      # squares above the floor that are remembered (1
 SURE = 0.95                     # share of a column that must be solid to move a block off the grid
 LIFTS = np.arange(-15, 16)      # squares that the height may be wrong when it is compared with the map
 EDGES = ((COLS[:-1] + COLS[1:] + 1) / 2 - PLAYER) / UNIT       # the lines between spots, in units from the player
-OF = {kind: [k for k, v in KINDS.items() if v[0] == kind] for kind in (HAZARD, PORTAL, PAD, ORB)}      # the labels of every kind
-SPEEDY = min(k for k in OF[PORTAL] if KINDS[k][1] >= 30)    # the first label of those
+OF = {kind: [k for k, v in KINDS.items() if v[0] == kind] for kind in (HAZARD, PORTAL, PAD, ORB, COIN)}      # the labels of every kind
+SPEEDY = [k for k in OF[PORTAL] if KINDS[k][1] >= 30]       # the labels of those
 GROUPS = [[k for k in OF[PORTAL] if KINDS[k][1] // 10 == g] for g in range(4)]          # portals: way of moving, gravity, size, speed
 R0, C0 = [v.ravel() for v in np.meshgrid(ROWS, COLS, indexing="ij")]
 
@@ -112,7 +112,7 @@ class Map:
             p = np.exp(z)
         p = np.log(p / p.sum(1, keepdims=True) + 0.02)
         r, c = (uy[use] // CELL).astype(int), (ux[use] // CELL).astype(int)
-        self.speedy = bool((p[:, SPEEDY:].max() if len(p) else -9) > -0.5)      # is there something that changes the speed?
+        self.speedy = bool((p[:, SPEEDY].max() if len(p) else -9) > -0.5)      # is there something that changes the speed?
         np.add.at(self.sum, (r, c), p)
         np.add.at(self.seen, (r, c), 1)
         return *grid, off
@@ -191,7 +191,7 @@ class Map:
                     if e - u >= 3:
                         rows.append([SOLID, (l + u) * CELL, (d + r) * CELL, (l + e) * CELL, (d + r + 1) * CELL, 0, 0])
         votes = self.sum.copy()
-        for kind, w, h, least in ((HAZARD, 6, 12, 3), (PORTAL, 34, 86, 20), (PAD, 25, 5, 6), (ORB, 36, 36, 22)):
+        for kind, w, h, least in ((HAZARD, 6, 12, 3), (PORTAL, 34, 86, 20), (PAD, 25, 5, 6), (ORB, 36, 36, 22), (COIN, 30, 30, 14)):
             names = OF[kind]
             some = np.isin(lab, names).astype(np.uint8)
             if kind != HAZARD:                          # join the parts of one object
