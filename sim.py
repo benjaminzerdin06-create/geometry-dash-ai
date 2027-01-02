@@ -25,7 +25,7 @@ FRAME = 4
 SPEED = BEGIN[2]                # units a second; 311.58 is normal speed
 K = 54.0 / HZ                   # the game's own time unit, per step
 GRAVITY, JUMP = 0.958199, 11.180032
-CUBE, SHIP, BALL, UFO, WAVE, ROBOT, SPIDER = range(7)
+CUBE, SHIP, BALL, UFO, WAVE, ROBOT, SPIDER, SWING = range(8)
 HOLD = 66                       # steps for which a robot rises as long as the button is held
 CLIMB = SPEED / HZ / K          # the wave goes up or down as fast as it goes forward (small: twice that)
 # state columns
@@ -40,7 +40,7 @@ NS = TWO + 1
 SPEEDS = np.array([251.16, 311.58, 387.42, 468.0, 576.0])       # of the speed portals, units a second
 JUMPS = np.array([10.620, 11.180, 11.420, 11.230, 11.230])      # how fast it jumps at each of these speeds ...
 PULLS = np.array([0.94222, 0.95820, 0.95556, 0.96000, 0.96000]) # ... and how hard a cube is pulled down
-# rings and pads, for cube, ship, ball, UFO, wave, robot (not measured yet, taken from the cube), spider (from the ball): how hard they throw. Rings in jumps, pads in the game's own unit.
+# rings and pads, for cube, ship, ball, UFO, wave, robot (not measured yet, taken from the cube), spider (from the ball), swing (from the ship): how hard they throw. Rings in jumps, pads in the game's own unit.
 RINGS = np.array([[1.0, 1.0, 0.7, 1.0, 0.0, 1.0, 0.7], [0.72, 0.37, 0.539, 0.42, 0.0, 0.72, 0.539], [0.4, 0.4, 0.28, 0.4, 0.0, 0.4, 0.28],
                   [0.98, 0.708, 0.688, 0.7156, 0.0, 0.98, 0.688], [1.36, 0.994, 0.926, 1.0085, 0.0, 1.36, 0.926], [0.0] * 7])      # green and red; black is another thing
 TINY = RINGS * 0.8                  # the same for small ones, with what was measured
@@ -49,6 +49,7 @@ PADS = np.array([[16.0, 16.0, 9.6, 16.0, 0.0, 16.0, 9.6], [10.4, 5.6, 6.72, 6.4,
                  [20.0, 10.08, 12.0, 9.6, 0.0, 20.0, 12.0]])
 TINY_PADS = PADS * 0.8
 TINY_PADS[3, 1], TINY_PADS[3, 3] = 12.16, 12.544
+RINGS, TINY, PADS, TINY_PADS = (np.c_[t, t[:, SHIP]] for t in (RINGS, TINY, PADS, TINY_PADS))
 MODE1, SMALL1, Y1 = int(BEGIN[0]), BEGIN[1], BEGIN[3]
 GROUND1, CEIL1 = (1.0, 1e9) if MODE1 == CUBE else (0.0, 240.0 if MODE1 == BALL else 300.0)
 CELL = 30.0
@@ -229,6 +230,13 @@ def move(s, x, press, boxes, lo, hi):
             v = -leap * 0.3 * less
         else:
             v = max(v - GRAVITY * 0.6 * K, -15.0)
+    elif mode == SWING:         # every press turns it over, wherever it is
+        if s[FRESH]:
+            s[FLIP] = 0.0 if s[FLIP] else 1.0
+            s[FIRED] = s[FRESH] = 0
+            up, v = -up, -0.8 * v
+        top = 9.41 if small else 8.0
+        v = min(max(v - (0.6 if small else 0.4) * GRAVITY * K, -top), top)
     elif mode == WAVE:
         v = (CLIMB if press else -CLIMB) * (2.0 if small else 1.0) * rate
     else:
@@ -257,7 +265,7 @@ def move(s, x, press, boxes, lo, hi):
         if s[VY] > 0:
             s[VY] = 0
         s[GROUND] = 1 if s[FLIP] else 0
-    if y > 2000:
+    if y > 2790:
         return 0.0
 
     under, over = s[FLOOR], s[CEIL]
@@ -346,6 +354,8 @@ def move(s, x, press, boxes, lo, hi):
             if kind == 6 or x < boxes[i, 7] or x >= boxes[i, 8]:
                 continue
             me = int(boxes[i, 9])
+            if kind == 1 and boxes[i, 5] == 4 and spent(s, me):     # only deadly for who did not use its ring
+                continue
         if kind == 1 or kind == 0 and mode == WAVE and boxes[i, 5] != 3:     # any touch kills; the wave only slides along the floor and the ceiling
             gx = max(l - (x + wide), (x - wide) - r) * rate
             gy = max(b - (y + half), (y - half) - t)
@@ -369,7 +379,7 @@ def move(s, x, press, boxes, lo, hi):
                 s[COINS] += 1
             continue
         if kind == 0:           # solid: land on it, or crash into its side
-            slack = 7.0 if mode == SHIP or mode == UFO else 10.0
+            slack = 7.0 if mode == SHIP or mode == UFO or mode == SWING else 10.0
             core = max(4.5 - grace, 0.5)                # small ones have the same core
             deep = core / rate
             lower = 0.0
@@ -393,6 +403,11 @@ def move(s, x, press, boxes, lo, hi):
                 s[VY] = 0
                 if s[FLIP]:
                     s[GROUND] = 1
+            elif walks and boxes[i, 5] >= 5 and (y - half >= t - slack and s[VY] <= 0 if s[FLIP] else y + half <= b + slack and s[VY] >= 0):
+                y = t + half if s[FLIP] else b - half       # its head hits something, but that does not hurt here
+                s[VY] = 0
+                if boxes[i, 5] == 6:                        # and here it turns over
+                    s[FLIP], s[GROUND] = 1.0 - s[FLIP], 1
             elif boxes[i, 5] != 1 and x + deep > l and x - deep < r and y + core > b and y - core < t:
                 return 0.0              # not the bricks that break (1): they only carry the player
         elif kind == 2:
@@ -404,6 +419,8 @@ def move(s, x, press, boxes, lo, hi):
             if spent(s, me):
                 continue
             s[WAS2], s[WAS1], s[USED] = s[WAS1], s[USED], me
+            if act == 70:                           # only to remember that it was there
+                continue
             if act == 60:                           # a teleport: to another height, as fast as before
                 y = boxes[i, 6]
                 s[GROUND] = s[RAMP] = s[RISE] = 0
@@ -430,7 +447,7 @@ def move(s, x, press, boxes, lo, hi):
                 s[FIRED] = 99
                 half = (3.0 if small else 5.0) if mode == WAVE else 9.0 if small else 15.0
                 wide = half / rate
-                if walks:
+                if walks or boxes[i, 5] > act:      # the .5 of free ones
                     s[FLOOR], s[CEIL] = 0, 1e9
                 else:
                     tall = 240.0 if act == BALL else 270.0 if act == SPIDER else 300.0
@@ -445,6 +462,17 @@ def move(s, x, press, boxes, lo, hi):
             s[FRESH] = 0
             s[GROUND] = 0
             act = int(boxes[i, 5])
+            if kind == 4 and act == 8:          # a switch. The next one can be a trap that it must not touch with the same press
+                if x > (l + r) / 2:
+                    return 0.0
+                continue
+            if kind == 4 and act == 9:          # a trap
+                return 0.0
+            if kind == 4 and act >= 10:         # the spider's rings, for everyone: 10 to what is above, 11 to what is below
+                s[FLIP] = 0.0 if act == 10 else 1.0
+                y = across(s, x, half, wide, boxes, lo, hi)
+                s[FLIP], s[VY] = 1.0 - s[FLIP], 0
+                continue
             if kind == 4 and act >= 6:          # dash rings. The second kind turns it over as well
                 s[FIRED], s[VY] = -1, 0
                 if act == 7:

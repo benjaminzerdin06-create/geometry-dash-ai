@@ -20,9 +20,9 @@ LABELS = ["solid", "hazard", "portal", "pad", "orb", "coin", "ramp"]
 
 # id: (label, width, height, y offset of the hitbox, action)
 # Actions: portals 0 cube, 1 ship, 2 ball, 3 UFO, 4 wave, 10 normal gravity, 11 flipped gravity, 20 normal size, 21 small.
-#          5 robot, 6 spider, 50 a second player comes, 51 it goes, 60 a teleport.
-#          pads 0 yellow, 1 pink, 2 blue, 3 red. orbs 0 yellow, 1 pink, 2 blue, 3 green, 4 red, 5 black, 6 dash, 7 dash and turn over.
-#          solids 1 breaks, 3 a wave can slide along it. dangers 1 = round.
+#          5 robot, 6 spider, 7 swing, 70 nothing but has to be touched, 50 a second player comes, 51 it goes, 60 a teleport.
+#          pads 0 yellow, 1 pink, 2 blue, 3 red. orbs 0 yellow, 1 pink, 2 blue, 3 green, 4 red, 5 black, 6 dash, 7 dash and turn over, 8 a switch, 9 one that is a trap, 10 and 11 to what is above and below.
+#          solids 1 breaks, 3 a wave can slide along it, 5 bumping its head there is harmless, 6 it turns over there. dangers 1 = round.
 OBJECTS = {}
 for i in (1, 2, 3, 4, 6, 7):         # 5 is only painted filling
     OBJECTS[i] = (SOLID, 30, 30, 0, 0)
@@ -48,6 +48,7 @@ OBJECTS[111] = (PORTAL, 34, 86, 0, 3)
 OBJECTS[660] = (PORTAL, 34, 86, 0, 4)
 OBJECTS[745] = (PORTAL, 34, 86, 0, 5)
 OBJECTS[1331] = (PORTAL, 34, 86, 0, 6)
+OBJECTS[1933] = (PORTAL, 34, 86, 0, 7)
 OBJECTS[99] = (PORTAL, 31, 90, 0, 20)
 OBJECTS[101] = (PORTAL, 31, 90, 0, 21)
 OBJECTS[10] = (PORTAL, 25, 75, 0, 10)
@@ -63,6 +64,8 @@ OBJECTS[84] = (ORB, 36, 36, 0, 2)
 OBJECTS[1022] = (ORB, 36, 36, 0, 3)
 OBJECTS[1333] = (ORB, 36, 36, 0, 4)
 OBJECTS[1330] = (ORB, 36, 36, 0, 5)
+OBJECTS[1594] = (ORB, 36, 36, 0, 8)
+OBJECTS[3004] = (ORB, 36, 36, 0, 10)
 OBJECTS[1704] = (ORB, 36, 36, 0, 6)
 OBJECTS[1751] = (ORB, 36, 36, 0, 7)
 OBJECTS[1332] = (PAD, 25, 5, 0, 3)
@@ -72,7 +75,7 @@ for i in (142, 1329):                # the secret coins, and the coins in levels
 
 # Known to be decoration, colour changes or mirror portals.
 IGNORED = {5, 73, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 32, 33, 41,
-           1755,            # marks blocks, see Level.build
+           1755, 1859, 2866, 1813, 1829,            # marks blocks, see Level.build
            45, 46, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 104, 105, 106,
            107}
 
@@ -219,9 +222,13 @@ class Motion:
     EVERY = 2                                   # steps between two looks
 
     def __init__(self, objects, clock, end):
-        self.clock, self.gates, self.traps = clock, [], []
-        deadly = {g for o in objects if OBJECTS.get(int(o["1"]), (None,))[0] == HAZARD for g in self.groups(o)}
-        others = {g for o in objects if OBJECTS.get(int(o["1"]), (None,))[0] not in (None, HAZARD) for g in self.groups(o)}
+        self.clock, self.gates, self.soft, self.traps = clock, [], [], []
+        self.running = []                       # what every trigger that moves something has done so far
+        self.switches = {}                      # which rings switch something: True = needed, False = a trap
+        self.members = {}
+        for o in objects:
+            for g in self.groups(o):
+                self.members.setdefault(g, []).append(o)
         unit = self.EVERY * 311.58 / 240        # all times are in time units, as in speed.py
         self.at = np.arange(0, float(clock.to_u(end)) + 400, unit)
         self.px = clock.to_x(self.at)
@@ -233,17 +240,26 @@ class Motion:
         groups = {}
         queue, n = [], 0
         for o in objects:
-            if o["1"] not in ("901", "1049", "1268", "1346"):
+            if o["1"] not in ("901", "1049", "1268", "1346", "1594", "1616"):
                 continue
             for g in self.groups(o):
                 groups.setdefault(g, []).append(o)
             if o.get("62") == "1" and o.get("11") != "1":
                 continue                        # only another trigger starts it
-            if o.get("11") == "1" and o["1"] == "901" and o.get("51") in deadly - others:
-                self.traps.append((float(o["2"]), float(o["3"])))
-                continue
             if o.get("11") == "1":
-                self.gates.append((float(o["2"]), float(o["3"])))
+                what, where = self.reach(o, set()), (float(o["2"]), float(o["3"]))
+                if not what:                    # it only changes how the level looks
+                    continue
+                if o["1"] == "1594":
+                    self.switches[where] = True in what
+                elif True in what:
+                    self.gates.append(where)
+                elif None in what:
+                    self.soft.append(where)
+                else:
+                    self.traps.append(where)
+                if what == {False}:
+                    continue
             n += 1
             heappush(queue, (float(clock.to_u(max(float(o["2"]), 0.0))), n, o))
         while queue and n < 200000:
@@ -255,7 +271,13 @@ class Motion:
                 self.move(to, u, o)
             elif o["1"] == "1346":
                 self.turn(to, u, o)
-            elif o["1"] == "1049":
+            elif o["1"] == "1616":              # stops what is moving
+                k = np.searchsorted(self.at, u)
+                for q, group, done in self.running:
+                    if to in self.groups(q) and k < len(done):
+                        self.moves[group][k:] -= done[k:] - done[k]
+                        done[k:] = done[k].copy()
+            elif o["1"] in ("1049", "1594"):
                 on = o.get("56") == "1"
                 self.state[to] = on
                 off = self.off.setdefault(to, np.zeros(len(self.at), bool))
@@ -270,16 +292,46 @@ class Motion:
     def groups(o):
         return [g for g in o.get("57", "").split(".") if g]
 
+    def reach(self, o, seen):
+        """What a trigger does to things that can be touched: True = something that helps, False = something deadly,
+        None = it pushes something deadly away a little, which is needed on that way, but there can be others. Blocks that give way a little do not count."""
+        out = set()
+        if id(o) in seen:
+            return out
+        seen.add(id(o))
+        for q in self.members.get(o.get("51", "0"), []):
+            if q["1"] in ("901", "1049", "1268", "1346", "1616"):
+                if o["1"] in ("1049", "1594") or o["1"] == "1268" and q.get("62") == "1":
+                    out |= self.reach(q, seen)
+            elif o["1"] not in ("1268", "1616") and q.get("121") != "1":
+                label = OBJECTS.get(int(q["1"]), (RAMP if int(q["1"]) in RAMPS else None,))[0]
+                far = max(abs(float(o.get(k) or 0)) for k in ("28", "29", "68", "69"))
+                if o["1"] in ("901", "1346") and far <= (30 if label == HAZARD else 20) and not float(o.get("69") or 0):
+                    if label == HAZARD:
+                        out.add(False if o.get("100") == "1" else None)
+                elif label is not None:
+                    out.add(label != HAZARD or o["1"] in ("1049", "1594") and o.get("56") != "1")
+        return out
+
     def move(self, group, u, o):
         long = float(o.get("10") or 0) * 311.58
         t = (self.at - u) / long if long > 0 else (self.at >= u).astype(float)
         part = eased(int(o.get("30") or 0), float(o.get("85") or 2), t)
         way = self.moves.setdefault(group, np.zeros((len(self.at), 2)))
-        if o.get("58") == "1":                  # it stays beside the player
+        before = way.copy()
+        if o.get("100") == "1" and o.get("71") in self.centres and (o.get("395") or group) in self.centres:     # to where something else is
+            there, here = self.centres[o["71"]], self.centres[o.get("395") or group]
+            k = min(np.searchsorted(self.at, u), len(self.at) - 1)
+            d = [float(there[c]) - float(here[c]) for c in ("2", "3")] + self.shift(there)[k] - self.shift(here)[k]
+            for c in (0, 1):
+                if o.get("101") != "21"[c]:
+                    way[:, c] += d[c] * part
+        elif o.get("58") == "1":                  # it stays beside the player
             way[:, 0] += np.interp(self.at, [u, u + max(long, 1e-3)], [0, 0]) + self.clock.to_x(np.clip(self.at, u, u + long)) - self.clock.to_x(u)
         else:
             way[:, 0] += float(o.get("28") or 0) * part
         way[:, 1] += float(o.get("29") or 0) * part
+        self.running.append((o, group, way - before))
 
     def turn(self, group, u, o):
         """Turns a group around the thing that is its centre, clockwise."""
@@ -343,7 +395,7 @@ class Level:
         rest = [o for o in objects if not motion or not motion.touched(o)]
         moving = [motion.pieces(o, r) for o in objects if motion and motion.touched(o) for r in self.build([o], True, {})]
         rows = np.array(sorted(self.build(rest, whole, moves), key=lambda r: r[1]), np.float64)
-        self.finish(rows, whole, motion, moving)
+        self.finish(rows, whole, motion, moving, objects)
         # where the screen turns into its mirror image (True) and back
         self.mirrors = sorted((float(o["2"]), o["1"] == "45") for o in objects if o["1"] in ("45", "46"))
 
@@ -395,6 +447,10 @@ class Level:
             if o.get("5") == "1":
                 dy = -dy
             y += dy
+            if label == PORTAL and action < 10 and o.get("111") == "1":
+                action += 0.5           # without a floor and a ceiling of its own
+            if action == 10 and label == ORB and o.get("5") == "1":
+                action = 11
             rows.append((label, x - w / 2, y - h / 2, x + w / 2, y + h / 2, action, y + float(o.get("54") or 0) if action == 60 else y))      # a teleport: where it leads to
         marks = [(float(o["2"]), float(o["3"])) for o in objects if o["1"] == "1755"]
         if marks:
@@ -402,15 +458,28 @@ class Level:
                                                                                      for x, y in marks) else r for r in rows]
         return (piled(rows) if whole else rows) + list(ramps.values())
 
-    def finish(self, rows, whole, motion, moving):
+    def finish(self, rows, whole, motion, moving, objects):
         self.boxes = rows
         if whole and ((self.boxes[:, 0] == RAMP).any() or motion):
             n = len(self.boxes)
             self.boxes = np.c_[self.boxes, np.full(n, -1e9), np.full(n, 1e9), np.arange(n)]
+        helpers = self.helpers(objects, motion) if whole else []
         if motion:
             extra = []
             for x, y in motion.traps:
                 extra.append((HAZARD, x - 15, y - 15, x + 15, y + 15, 0, y, -1e9, 1e9, n + len(extra)))
+            for i, r in enumerate(self.boxes[:n]):
+                if r[0] == ORB and r[5] == 8:
+                    needed = motion.switches.get(((r[1] + r[3]) / 2, r[6]))
+                    self.boxes[i, 5] = 8 if needed else 9
+                    if needed is None:
+                        self.boxes[i, 1:5] -= 1e5           # does nothing
+                    elif needed:
+                        extra.append((HAZARD, r[3] + 29, r[6] - 60, r[3] + 31, r[6] + 60, 4, r[6], -1e9, 1e9, i))
+            for x, y in motion.soft:
+                me = n + len(extra)
+                extra.append((PORTAL, x - 15, y - 15, x + 15, y + 15, 70, y, -1e9, 1e9, me))
+                extra.append((HAZARD, x + 44, y - 50, x + 46, y + 300, 4, y, -1e9, 1e9, me))
             for x, y in motion.gates:           # it has to touch these on its way: everywhere else there is something deadly
                 sizes = [b[5] for b in rows if b[0] == PORTAL and b[5] in (20, 21) and b[1] < x]
                 room = 15 + 2 * (9 if sizes and sizes[-1] == 21 else 15) - 3
@@ -426,6 +495,26 @@ class Level:
             new[order] = np.arange(len(both))
             self.boxes = both[order]
             self.boxes[:, 9] = new[self.boxes[:, 9].astype(int)]
+        for act, l, b, r, t in helpers:
+            b_ = self.boxes
+            b_[(b_[:, 0] == SOLID) & (b_[:, 5] == 0) & (b_[:, 1] < r) & (b_[:, 3] > l) & (b_[:, 2] < t) & (b_[:, 4] > b), 5] = act
+
+    @staticmethod
+    def helpers(objects, motion):
+        """Where bumping its head does something else. Some of these travel with the player for a while."""
+        out = []
+        for o in objects:
+            act = {"1859": 5, "2866": 6}.get(o["1"])
+            if not act:
+                continue
+            x, y = float(o["2"]), float(o["3"])
+            w, h = (15 * float(o.get(k) or o.get("32") or 1) for k in ("128", "129"))
+            out.append((act, x - w, y - h, x + w, y + h))
+            for q in objects if motion else ():
+                if q["1"] == "901" and q.get("58") == "1" and q.get("59") == "1" and q.get("51") in Motion.groups(o):
+                    start = float(q["2"])
+                    out.append((act, start, -1e9, float(motion.clock.to_x(motion.clock.to_u(start) + float(q.get("10") or 0) * 311.58)), 1e9))
+        return out
 
     def motion(self, objects):
         """Only for levels in which something moves or comes and goes."""
