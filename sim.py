@@ -25,7 +25,8 @@ FRAME = 4
 SPEED = BEGIN[2]                # units a second; 311.58 is normal speed
 K = 54.0 / HZ                   # the game's own time unit, per step
 GRAVITY, JUMP = 0.958199, 11.180032
-CUBE, SHIP, BALL, UFO, WAVE = 0, 1, 2, 3, 4
+CUBE, SHIP, BALL, UFO, WAVE, ROBOT, SPIDER = range(7)
+HOLD = 66                       # steps for which a robot rises as long as the button is held
 CLIMB = SPEED / HZ / K          # the wave goes up or down as fast as it goes forward (small: twice that)
 # state columns
 Y, VY, MODE, FLIP, GROUND, HELD, FRESH, FLOOR, CEIL, USED, SINCE, FIRED, SMALL, RATE, COINS, LAST, WAS1, WAS2, RAMP, RISE, ASK, GRACE = range(22)
@@ -39,9 +40,15 @@ NS = TWO + 1
 SPEEDS = np.array([251.16, 311.58, 387.42, 468.0, 576.0])       # of the speed portals, units a second
 JUMPS = np.array([10.620, 11.180, 11.420, 11.230, 11.230])      # how fast it jumps at each of these speeds ...
 PULLS = np.array([0.94222, 0.95820, 0.95556, 0.96000, 0.96000]) # ... and how hard a cube is pulled down
-# rings and pads, for cube, ship, ball, UFO, wave: how hard they throw. Rings in jumps, pads in the game's own unit.
-RINGS = np.array([[1.0, 1.0, 0.7, 1.0, 0.0], [0.72, 0.37, 0.539, 0.42, 0.0], [0.4, 0.4, 0.28, 0.4, 0.0]])
-PADS = np.array([[16.0, 16.0, 9.6, 16.0, 0.0], [10.4, 5.6, 6.72, 6.4, 0.0], [6.4, 6.4, 3.84, 6.4, 0.0]])
+# rings and pads, for cube, ship, ball, UFO, wave, robot (not measured yet, taken from the cube), spider (from the ball): how hard they throw. Rings in jumps, pads in the game's own unit.
+RINGS = np.array([[1.0, 1.0, 0.7, 1.0, 0.0, 1.0, 0.7], [0.72, 0.37, 0.539, 0.42, 0.0, 0.72, 0.539], [0.4, 0.4, 0.28, 0.4, 0.0, 0.4, 0.28],
+                  [0.98, 0.708, 0.688, 0.7156, 0.0, 0.98, 0.688], [1.36, 0.994, 0.926, 1.0085, 0.0, 1.36, 0.926], [0.0] * 7])      # green and red; black is another thing
+TINY = RINGS * 0.8                  # the same for small ones, with what was measured
+TINY[3, 1:4], TINY[4, 1], TINY[4, 3] = (0.569, 0.548, 0.786), 1.112, 1.074
+PADS = np.array([[16.0, 16.0, 9.6, 16.0, 0.0, 16.0, 9.6], [10.4, 5.6, 6.72, 6.4, 0.0, 10.4, 6.72], [6.4, 6.4, 3.84, 6.4, 0.0, 6.4, 3.84],
+                 [20.0, 10.08, 12.0, 9.6, 0.0, 20.0, 12.0]])
+TINY_PADS = PADS * 0.8
+TINY_PADS[3, 1], TINY_PADS[3, 3] = 12.16, 12.544
 MODE1, SMALL1, Y1 = int(BEGIN[0]), BEGIN[1], BEGIN[3]
 GROUND1, CEIL1 = (1.0, 1e9) if MODE1 == CUBE else (0.0, 240.0 if MODE1 == BALL else 300.0)
 CELL = 30.0
@@ -140,6 +147,23 @@ def turn_round(s):
 
 
 @njit(cache=True)
+def across(s, x, half, wide, boxes, lo, hi):
+    """Where a spider gets to that jumps: to the closest thing it can stand on above its head, upside down."""
+    up = -1.0 if s[FLIP] else 1.0
+    best = (s[CEIL] - half) if up > 0 else (s[FLOOR] + half)
+    c = int(x // CELL)
+    for i in range(lo[c], hi[c]):
+        if boxes[i, 0] != 0 or x + wide <= boxes[i, 1] or x - wide >= boxes[i, 3]:
+            continue
+        if boxes.shape[1] > 7 and (x < boxes[i, 7] or x >= boxes[i, 8]):
+            continue
+        y = boxes[i, 2] - half if up > 0 else boxes[i, 4] + half
+        if (y - s[Y]) * up > -4 and (y - best) * up < 0:
+            best = y
+    return best
+
+
+@njit(cache=True)
 def move(s, x, press, boxes, lo, hi):
     """Moves one player one step to position x. Returns how close danger is (0 = dead).
 
@@ -154,9 +178,12 @@ def move(s, x, press, boxes, lo, hi):
     else:
         s[SINCE] = 1 if s[HELD] else min(s[SINCE] + 1, 99)
     s[HELD] = 1 if press else 0
-    s[FIRED] = min(s[FIRED] + 1, 99)    # steps since a press last did something
+    dash = s[FIRED] < 0 and press       # a dash ring carries it straight on for as long as the button is held
+    if not dash:
+        s[FIRED] = 99 if s[FIRED] < 0 else min(s[FIRED] + 1, 99)    # steps since a press last did something
     up = -1.0 if s[FLIP] else 1.0
     mode, small = int(s[MODE]), s[SMALL] > 0
+    walks = mode == CUBE or mode == ROBOT
     half, less = (9.0, 0.8) if small else (15.0, 1.0)       # half its size, and how much weaker it jumps
     grace = s[GRACE]
     if mode == WAVE:
@@ -166,7 +193,9 @@ def move(s, x, press, boxes, lo, hi):
     pace = np.abs(SPEEDS - rate * SPEED).argmin()
     leap = JUMPS[pace]
     v = s[VY] * up              # speed away from the ground
-    if mode == CUBE:
+    if dash:
+        v, tap = 0.0, False
+    elif mode == CUBE:
         if s[GROUND] and press:
             v = leap * less + 0.25 * max(s[RAMP], 0) * max(s[RISE] / CLIMBED, 0.4)
             s[FIRED] = 0
@@ -174,6 +203,22 @@ def move(s, x, press, boxes, lo, hi):
             s[FRESH] = 0
         else:
             v = max(v - PULLS[pace] * K, -15.0)
+    elif mode == ROBOT:         # it jumps slowly, but rises as long as the button is held
+        if s[GROUND] and s[FRESH]:
+            v = leap * 0.5 * less
+            s[FIRED] = s[GROUND] = s[FRESH] = 0
+        elif not press or s[FIRED] > HOLD:
+            s[FIRED] = 99
+            v = max(v - PULLS[pace] * 0.9 * K, -15.0)
+    elif mode == SPIDER:
+        if s[GROUND] and s[FRESH] and 0 <= x // CELL < len(lo):
+            s[Y] = across(s, x, half, half / rate, boxes, lo, hi)
+            s[FLIP] = 0.0 if s[FLIP] else 1.0
+            s[FIRED] = s[FRESH] = 0
+            s[GROUND] = 0
+            up, v = -up, 0.0
+        else:
+            v = max(v - GRAVITY * 0.6 * K, -15.0)
     elif mode == BALL:
         if s[GROUND] and s[FRESH]:
             s[FLIP] = 0.0 if s[FLIP] else 1.0
@@ -200,14 +245,14 @@ def move(s, x, press, boxes, lo, hi):
     # floor and ceiling
     if y <= s[FLOOR] + half:
         y = s[FLOOR] + half
-        if s[FLIP] and mode == CUBE:
+        if s[FLIP] and walks:
             return 0.0
         if s[VY] < 0:
             s[VY] = 0
         s[GROUND] = 0 if s[FLIP] else 1
     if y >= s[CEIL] - half:
         y = s[CEIL] - half
-        if mode == CUBE and not s[FLIP]:
+        if walks and not s[FLIP]:
             return 0.0
         if s[VY] > 0:
             s[VY] = 0
@@ -269,13 +314,13 @@ def move(s, x, press, boxes, lo, hi):
             if deep <= 0:                                   # it is above the surface
                 continue
             if not ground:                                  # above its head: it pushes the player back
-                if mode == CUBE and deep > lean - 6 + grace:
+                if walks and deep > lean - 6 + grace:
                     return 0.0
                 y = want * side
                 if s[VY] * side < 0:
                     s[VY] = 0
                 continue
-            if mode == CUBE and y * side + half - low < 16:
+            if walks and y * side + half - low < 16:
                 continue                                    # it comes from below
             if deep > 12 + grace:
                 return 0.0
@@ -291,7 +336,7 @@ def move(s, x, press, boxes, lo, hi):
             s[RISE] = min(s[RISE] + 1, CLIMBED) if s[RAMP] else 1
             s[RAMP] = -1.0
             if steep > 0:
-                s[RAMP] = 0.9 * SPEEDS[pace] / 54 * min(1.12 / np.arctan(steep), 1.54) * steep * (1.0 if mode == CUBE else 0.75)
+                s[RAMP] = 0.9 * SPEEDS[pace] / 54 * min(1.12 / np.arctan(steep), 1.54) * steep * (1.0 if walks else 0.75)
         else:
             s[RAMP] = s[RISE] = 0
     for i in range(lo[c], hi[c]):
@@ -301,7 +346,7 @@ def move(s, x, press, boxes, lo, hi):
             if kind == 6 or x < boxes[i, 7] or x >= boxes[i, 8]:
                 continue
             me = int(boxes[i, 9])
-        if kind == 1 or kind == 0 and mode == WAVE:     # any touch kills; the wave only slides along the floor and the ceiling
+        if kind == 1 or kind == 0 and mode == WAVE and boxes[i, 5] != 3:     # any touch kills; the wave only slides along the floor and the ceiling
             gx = max(l - (x + wide), (x - wide) - r) * rate
             gy = max(b - (y + half), (y - half) - t)
             gap = max(gx, gy)
@@ -336,19 +381,19 @@ def move(s, x, press, boxes, lo, hi):
                     slack, lower = 7.0, slant - half
             top = y - half - (lower if up > 0 else 0) >= t - slack and s[VY] <= 0
             bottom = y + half + (lower if up < 0 else 0) <= b + slack and s[VY] >= 0
-            if top and (mode != CUBE or not s[FLIP]):
+            if top and (not walks or not s[FLIP]):
                 near = min(near, slack + 1 - (t - y + half))       # a bit lower and it would hit the side
                 y = t + half
                 s[VY] = 0
                 if not s[FLIP]:
                     s[GROUND] = 1
-            elif bottom and (mode != CUBE or s[FLIP]):
+            elif bottom and (not walks or s[FLIP]):
                 near = min(near, slack + 1 - (y + half - b))
                 y = b - half
                 s[VY] = 0
                 if s[FLIP]:
                     s[GROUND] = 1
-            elif boxes[i, 5] == 0 and x + deep > l and x - deep < r and y + core > b and y - core < t:
+            elif boxes[i, 5] != 1 and x + deep > l and x - deep < r and y + core > b and y - core < t:
                 return 0.0              # not the bricks that break (1): they only carry the player
         elif kind == 2:
             act = int(boxes[i, 5])
@@ -359,7 +404,10 @@ def move(s, x, press, boxes, lo, hi):
             if spent(s, me):
                 continue
             s[WAS2], s[WAS1], s[USED] = s[WAS1], s[USED], me
-            if act >= 50:
+            if act == 60:                           # a teleport: to another height, as fast as before
+                y = boxes[i, 6]
+                s[GROUND] = s[RAMP] = s[RISE] = 0
+            elif act >= 50:
                 s[ASK] = max(boxes[i, 6], 1.0) if act == 50 else -1.0
             elif act >= 20:
                 s[SMALL] = 1.0 if act == 21 else 0.0
@@ -378,24 +426,39 @@ def move(s, x, press, boxes, lo, hi):
                     s[VY] *= 0.5        # the ball's portal keeps the full speed
                 s[MODE] = act
                 mode = act
+                walks = mode == CUBE or mode == ROBOT
+                s[FIRED] = 99
                 half = (3.0 if small else 5.0) if mode == WAVE else 9.0 if small else 15.0
                 wide = half / rate
-                if act == CUBE:
+                if walks:
                     s[FLOOR], s[CEIL] = 0, 1e9
                 else:
-                    tall = 240.0 if act == BALL else 300.0
+                    tall = 240.0 if act == BALL else 270.0 if act == SPIDER else 300.0
                     s[FLOOR] = max(0.0, np.ceil((boxes[i, 6] - tall / 2) / 30.0 - 1) * 30.0)
                     s[CEIL] = s[FLOOR] + tall
         else:                   # pads fire on touch, orbs on a fresh press
             if spent(s, me) or (kind == 4 and not s[FRESH]):
                 continue
             s[WAS2], s[WAS1], s[USED] = s[WAS1], s[USED], me
-            if kind == 4:
-                s[FIRED] = 0
+            if kind == 4 or mode == ROBOT or s[FIRED] < 0:
+                s[FIRED] = 99 if mode == ROBOT or kind == 3 else 0
             s[FRESH] = 0
             s[GROUND] = 0
             act = int(boxes[i, 5])
-            s[VY] = (-1.0 if s[FLIP] else 1.0) * less * (RINGS[act, mode] * leap if kind == 4 else PADS[act, mode])
+            if kind == 4 and act >= 6:          # dash rings. The second kind turns it over as well
+                s[FIRED], s[VY] = -1, 0
+                if act == 7:
+                    s[FLIP] = 0.0 if s[FLIP] else 1.0
+                continue
+            if kind == 4 and act == 3 and mode != WAVE:             # green ones turn it over and let it jump from its new ground
+                s[FLIP] = 0.0 if s[FLIP] else 1.0
+            away = -1.0 if s[FLIP] else 1.0
+            if kind == 4 and act == 5:                              # black ones throw it at its ground
+                s[VY] = -15.0 * away
+            elif kind == 4:
+                s[VY] = away * leap * (TINY[act, mode] if small else RINGS[act, mode])
+            else:
+                s[VY] = away * (TINY_PADS[act, mode] if small else PADS[act, mode])
             if act == 2:            # blue ones throw it at its new ground
                 s[FLIP] = 0.0 if s[FLIP] else 1.0
     if s[RAMP] > 0 and s[GROUND] and y * up >= peak + half - 0.01:      # it has reached the top: that throws it into the air
@@ -447,7 +510,7 @@ def step(s, x, press, boxes, lo, hi):
         if p[ASK] >= 0:
             p[:] = q
         s[ONE:NS] = 0
-        if p[MODE] == CUBE:
+        if p[MODE] == CUBE or p[MODE] == ROBOT:
             p[FLOOR], p[CEIL] = 0, 1e9
     elif p[MODE] != modes[0] or q[MODE] != modes[1]:
         area(s)

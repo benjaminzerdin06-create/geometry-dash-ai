@@ -15,7 +15,7 @@ import numpy as np
 from numba import njit
 
 from drill import AIM, BASE, LUCK, SKILLS, WAYS, Skill, frame, judge, load, step_back
-from sim import CUBE, BALL, CEIL, COINS, FLIP, FLOOR, FRAME, GROUND, HELD, HZ, K, MODE, NS, ONE, SMALL, SPEED, TWO, VY, WAVE, Y, step
+from sim import CUBE, BALL, CEIL, COINS, FLIP, FLOOR, FRAME, GROUND, HELD, HZ, K, MODE, NS, ONE, ROBOT, SPIDER, SMALL, SPEED, TWO, VY, WAVE, Y, step
 from camera import FIRST, REST
 
 PX = 2.25                       # pixels a unit
@@ -34,7 +34,7 @@ def camera(s, floor):
     """The floor's row one sixtieth of a second later."""
     if s[TWO]:                      # with two players it looks at the middle of their area
         want = 360 + (s[FLOOR] + s[CEIL]) / 2 * PX
-    elif s[MODE] == CUBE:
+    elif s[MODE] == CUBE or s[MODE] == ROBOT:
         row = floor - s[Y] * PX
         top, bottom = (720 - BOTTOM, 720 - TOP) if s[FLIP] else (TOP, BOTTOM)
         want = max(floor + max(top - row, 0) - max(row - bottom, 0), REST)
@@ -117,7 +117,7 @@ def draw_again(S, C, D, N, T, W, turn, gone, shake, seed):
         N[p], T[p] = N0[q], T0[q] + np.random.normal(0, 0.15 * shake)
         gone[p] = False
         W[p] = 1 / n
-        if not S[p, GROUND] and S[p, MODE] != CUBE and S[p, MODE] != BALL:
+        if not S[p, GROUND] and S[p, MODE] != CUBE and S[p, MODE] != BALL and S[p, MODE] != ROBOT and S[p, MODE] != SPIDER:
             dy, dv = np.random.normal(0, 0.25 * shake), np.random.normal(0, 0.08 * shake)
             S[p, Y] += dy
             if S[p, MODE] != WAVE:

@@ -21,7 +21,7 @@ import numpy as np
 from numba import njit, prange
 
 from levels import PORTAL, Level
-from sim import (BALL, CEIL, COINS, CUBE, FIRED, FLIP, FLOOR, FRAME, FRESH, GRACE, GROUND, HELD, HZ, LAST, MODE, NS, ONE, RAMP, RATE, RISE, SINCE,
+from sim import (BALL, CEIL, COINS, CUBE, FIRED, FLIP, FLOOR, FRAME, FRESH, GRACE, GROUND, HELD, HOLD, HZ, LAST, MODE, NS, ONE, RAMP, RATE, RISE, ROBOT, SPIDER, SINCE,
                  SMALL, SPEED, SPREAD, TWO, USED, VY, WAS1, WAS2, WAVE, Y, index, start_state, step, SHIP, UFO)
 from speed import Clock
 
@@ -56,7 +56,9 @@ def grid(s, rough):
     mode = int(s[MODE])
     if mode == WAVE:
         return 1.0, 1e9, True
-    if (mode == CUBE or mode == BALL) and not rough:
+    if mode == ROBOT and not rough:
+        return 0.5, 0.25, False
+    if (mode == CUBE or mode == BALL or mode == SPIDER) and not rough:
         return (0.5, 0.25, False) if s[TWO] else (0.1, 0.05, False)
     return (3.0, 0.6, True) if s[TWO] else (2.0, 0.4, True)
 
@@ -79,7 +81,9 @@ def tidy(s, x, boxes):
             u = int(s[o + c])
             if u >= 0 and boxes[u, 3] < x - 40:
                 s[o + c] = -1
-        s[o + SINCE] = s[o + FIRED] = 99
+        s[o + SINCE] = 99
+        if (s[o + FIRED] >= 0 or not s[HELD]) and (s[o + MODE] != ROBOT or not s[HELD] or s[o + GROUND] or s[o + FIRED] > HOLD):
+            s[o + FIRED] = 99
         s[o + COINS] = 0
 
 
@@ -87,6 +91,10 @@ def tidy(s, x, boxes):
 def kind_of(s):
     """What the player is, apart from its height and speed, as one number."""
     k = np.int64(s[MODE] + 8 * s[FLIP] + 16 * s[GROUND] + 32 * s[HELD] + 64 * s[FRESH] + 128 * s[SMALL] + 256 * np.floor(s[FLOOR] / 30))
+    if s[FIRED] < 0:                                # a dash ring carries it
+        k += 1 << 18
+    elif s[MODE] == ROBOT and s[FIRED] <= HOLD:     # it is still rising
+        k += 1 << 19
     if s[TWO]:
         q = s[ONE:]
         k += np.int64(1 + q[MODE] + 8 * q[FLIP] + 16 * q[GROUND] + 32 * q[FRESH] + 64 * q[SMALL]) << 20
@@ -106,6 +114,8 @@ def sort_of(s):
     h = kind_of(s) * 1000003 + mix(np.int64(s[USED])) + mix(np.int64(s[WAS1])) + mix(np.int64(s[WAS2]))
     h = (h * 1000003 + np.int64(s[LAST])) * 1000003 + np.int64(min(s[CEIL], 1e6))
     h = mix(h * 1000003 + np.int64(np.round(s[RATE] * 1000)))
+    if s[MODE] == ROBOT or s[FIRED] < 0:
+        h = mix(h + np.int64(s[FIRED]))
     if s[RAMP]:
         h = mix(h + np.int64(np.round(s[RAMP] * 1000)) * 1000003 + np.int64(s[RISE]))
     if s[TWO]:
@@ -701,8 +711,8 @@ def like(s, i, table):
 @njit(cache=True)
 def judge(b, i, table, boxes, lo, hi, coin):
     """How good it is to be player b at the start of frame i. If there never was one like it, it looks what becomes of it
-    with the same button, until there is. That changes b."""
-    sure = 1.0
+    with the same button, until there is. If that goes wrong, the one that was most like it has to do. That changes b."""
+    sure, nearest, guess = 1.0, FAR, 0.0
     for j in range(i, min(i + 40, len(table[0]) - 1)):
         v, much = known(b, j, table)
         if much > 0.5:
@@ -710,15 +720,17 @@ def judge(b, i, table, boxes, lo, hi, coin):
         v, close = like(b, j, table)
         if close < (FAR if table[9][j] else 6):         # two players are never exactly like one that it knows
             return sure * v
+        if close < nearest:
+            nearest, guess = close, 0.8 * sure * v
         for k in range(FRAME):
             x = (FRAME * j + BASE + k + 1) * SPEED / HZ
             near = step(b, x, 1 if b[HELD] > 0 else 0, boxes, lo, hi)
             if near <= 0:
-                return 0.0
+                return guess
             sure *= 1 - danger(near, b[TWO] > 0 and (b[MODE] == SHIP or b[MODE] == UFO))
         sure *= (1 + coin) ** b[COINS]
         tidy(b, x, boxes)
-    return sure if i + 40 >= len(table[0]) - 1 else 0.0
+    return sure if i + 40 >= len(table[0]) - 1 else guess
 
 
 @njit(cache=True)

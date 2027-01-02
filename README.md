@@ -89,4 +89,4 @@ For the game's own levels there is a third program, which learns a level by hear
   practises on recordings of the game with the player's icon drawn into them (`spot_art.py`).
 - `python real.py 15` plays it in the real game. F8 stops it.
 
-In the simulation it won 179 of 180 tries on levels 1 to 18. In the real game it has not finished a level yet.
+In the simulation it won 179 of 180 tries on levels 1 to 18, and 20 of 20 on each of levels 19, 20 and 21. How rings and pads throw the robot and the spider is still a guess there. In the real game it has not finished a level yet.
